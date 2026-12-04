@@ -125,12 +125,11 @@ GEMINI_MODELS = env_list("GEMINI_MODELS") or [
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-3.8-flash",
     "gemini-4-hydrogen",
-    "gemini-3-flash-preview",
+    "gemini-3.8-flash",
 ]
 # Google Search grounding is free (shared 500 RPD) only on these per the pricing page.
-GROUNDED_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
+GROUNDED_MODELS = []
 # The Vertex "express" endpoint may bill once its own free allowance ends -> opt-in only.
 GEMINI_ALLOW_VERTEX = env_bool("GEMINI_ALLOW_VERTEX", False)
 
@@ -843,8 +842,8 @@ def call_gemini(prompt, temperature=0.8, json_out=True, models=None, tools=None,
                     DEAD_MODELS.add(model)
                     break
                 if e.status in (429, 500, 502, 503, 504) and attempt < 2:
-                    if e.status == 429 and ("PerDay" in e.body or "per day" in e.body.lower()):
-                        log(f"[Gemini] {model}: daily free quota exhausted for this key - next combo")
+                    if e.status == 429 and ("PerDay" in e.body or "per day" in e.body.lower() or "exceeded your current quota" in e.body.lower()):
+                        log(f"[Gemini] {model}: free quota exhausted for this key - next combo")
                         FAILED_COMBOS.add(combo)
                         break
                     wait = e.retry_after or min(40, 5 * (2 ** attempt))
