@@ -1,0 +1,18 @@
+# Local secrets & keys
+keysShit.txt
+*.env
+.env*
+
+# Generated media & temp files
+temp_clips/
+concat_list.txt
+voiceover.mp3
+captions.srt
+temp_concat.mp4
+final_reel.mp4
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+venv/
+.venv/
