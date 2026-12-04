@@ -25,6 +25,20 @@ AUTO_PUBLISH_IG = os.getenv("AUTO_PUBLISH_IG", "true").lower() == "true"
 HISTORY_FILE = "history.json"
 VOICE = "en-US-AndrewNeural"  # Deep, authoritative documentary voice
 
+# Ordered model priority list (locks onto the first working model+key for the entire run)
+GEMINI_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+]
+
+LOCKED_MODEL = None
+LOCKED_KEY = None
+FAILED_COMBOS = set()
+
 
 # ==========================================
 # 2. SAFE MEMORY MANAGEMENT (HANDLES EMPTY JSON)
@@ -38,117 +52,184 @@ def load_history():
                     data = json.loads(raw)
                     return {
                         "topics": data.get("topics", []),
+                        "core_subjects": data.get("core_subjects", []),
                         "media_ids": data.get("media_ids", []),
                     }
         except Exception as e:
             print(f"[History] Empty or uninitialized history.json ({e}) — starting fresh.")
-    return {"topics": [], "media_ids": []}
+    return {"topics": [], "core_subjects": [], "media_ids": []}
 
 
 def save_history(history):
-    history["topics"] = history["topics"][-250:]
-    history["media_ids"] = history["media_ids"][-600:]
+    history["topics"] = history["topics"][-400:]
+    history["core_subjects"] = history["core_subjects"][-400:]
+    history["media_ids"] = history["media_ids"][-800:]
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(history, f, indent=2)
 
 
 # ==========================================
-# 3. LIVE SPACE NEWS + VIRAL GEMINI SCRIPTWRITER
+# 3. LIVE SPACE FEEDS + LOCKED GEMINI ENGINE
 # ==========================================
 def fetch_live_space_headlines():
     feeds = [
         "https://www.nasa.gov/news-release/feed/",
         "https://www.space.com/feeds/all",
+        "https://www.universetoday.com/feed/",
+        "https://phys.org/rss-feed/space-news/",
     ]
     headlines = []
     for url in feeds:
         try:
-            r = requests.get(url, timeout=10)
+            r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
             root = ET.fromstring(r.content)
-            for item in root.findall(".//item")[:8]:
+            for item in root.findall(".//item")[:6]:
                 title = item.findtext("title")
                 if title:
                     headlines.append(title.strip())
         except Exception:
             continue
-    return headlines
+    random.shuffle(headlines)
+    return headlines[:14]
 
 
-def call_gemini_with_rotation(prompt):
+def _extract_json_from_text(text):
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return json.loads(cleaned)
+
+
+def _send_gemini_request(model, key, prompt, temperature=0.95):
+    url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent?key={key}"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": temperature,
+            "responseMimeType": "application/json",
+        },
+    }
+    res = requests.post(url, json=payload, timeout=40)
+    if res.status_code != 200:
+        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:180]}")
+    data = res.json()
+    text = data["candidates"][0]["content"]["parts"][0]["text"]
+    return _extract_json_from_text(text)
+
+
+def call_gemini_locked(prompt, temperature=0.95):
+    global LOCKED_MODEL, LOCKED_KEY
+
     if not GEMINI_KEYS:
         raise RuntimeError("No GEMINI_API_KEYS provided in environment.")
 
-    keys = GEMINI_KEYS.copy()
-    random.shuffle(keys)
-    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    # 1. If a working model+key is already locked for this run, use it immediately
+    if LOCKED_MODEL and LOCKED_KEY:
+        try:
+            return _send_gemini_request(LOCKED_MODEL, LOCKED_KEY, prompt, temperature)
+        except Exception as e:
+            print(f"[Gemini] Locked {LOCKED_MODEL} hit error ({e}), unlocking & failing over...")
+            FAILED_COMBOS.add((LOCKED_MODEL, LOCKED_KEY))
+            LOCKED_MODEL = None
+            LOCKED_KEY = None
 
-    for model in models:
-        for key in keys:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "temperature": 0.92,
-                    "responseMimeType": "application/json",
-                },
-            }
+    # 2. Iterate through priority models and rotate keys; lock the first one that works
+    shuffled_keys = GEMINI_KEYS.copy()
+    random.shuffle(shuffled_keys)
+
+    for model in GEMINI_MODELS:
+        for key in shuffled_keys:
+            if (model, key) in FAILED_COMBOS:
+                continue
             try:
-                res = requests.post(url, json=payload, timeout=35)
-                if res.status_code == 200:
-                    data = res.json()
-                    text = data["candidates"][0]["content"]["parts"][0]["text"]
-                    return json.loads(text)
-                print(f"[Gemini] {model} key failed ({res.status_code}), rotating...")
+                result = _send_gemini_request(model, key, prompt, temperature)
+                LOCKED_MODEL = model
+                LOCKED_KEY = key
+                print(f"[Gemini] LOCKED active model for this run: {LOCKED_MODEL}")
+                return result
             except Exception as e:
-                print(f"[Gemini] {model} error: {e}, rotating...")
+                FAILED_COMBOS.add((model, key))
+                print(f"[Gemini] {model} failed ({e}) — blacklisting combo & trying next...")
 
-    raise RuntimeError("All Gemini API keys and fallback models exhausted.")
+    raise RuntimeError("All configured Gemini models and API keys failed.")
 
 
 def generate_viral_script(history):
     headlines = fetch_live_space_headlines()
-    past_topics = ", ".join(history["topics"][-80:]) or "None yet"
+    past_topics = ", ".join(history["topics"][-120:]) or "None yet"
+    past_subjects = ", ".join(history["core_subjects"][-150:]) or "None yet"
+
     now = datetime.now()
     current_date = now.strftime("%B %d, %Y")
     current_year = now.strftime("%Y")
 
-    viral_frameworks = [
-        "Existential cosmic terror (real phenomena that could wipe out or swallow stars/planets)",
-        "Mind-bending scale & time dilation (numbers so big the human brain breaks)",
-        "Breaking astronomy discovery & what it actually means for humanity",
-        "Extreme survival scenario (what happens second-by-second if you fell into X)",
-        "Bizarre alien weather or impossible physics on a real exoplanet or moon",
-        "Unexplained cosmic mystery that still baffles astrophysicists",
+    viral_archetypes = [
+        "Cosmic Horror & Existential Scale (real phenomena that silently destroy stars, bend reality, or dwarf everything humans comprehend)",
+        "Forbidden Physics & Extreme Worlds (real exoplanets or moons with glass rain, molten iron storms, or oceans deeper than Earth is wide)",
+        "Time Dilation & Relativity Mind-Benders (how gravity, black holes, or near-light-speed travel breaks time itself)",
+        "Latest Space Discovery Decoded (taking a cutting-edge astronomy finding and revealing the shocking implication nobody is talking about)",
+        "Second-by-Second Cosmic Survival (what would physically happen to your body if you stepped onto a neutron star, rogue planet, or gas giant core)",
+        "Unsolved Deep-Space Anomalies (real signals, missing stars, massive voids, or cosmic structures that defy current astrophysics)",
     ]
-    chosen_angle = random.choice(viral_frameworks)
+    chosen_archetype = random.choice(viral_archetypes)
 
-    prompt = f"""
-You are the head writer for a viral short-form Space & Astrophysics Instagram Reels channel (millions of views per Reel, high share & save rate).
+    # STEP 1A: Brainstorm 3 out-of-the-box pitches & pick the highest viral potential one
+    scout_prompt = f"""
+You are a viral Instagram Reels strategist for a top Space & Astrophysics channel.
+Today's Date: {current_date}
+Target Archetype: {chosen_archetype}
+
+LIVE ASTRONOMY NEWS HEADLINES TODAY:
+{json.dumps(headlines)}
+
+ALREADY COVERED TOPICS (STRICTLY FORBIDDEN — DO NOT REPEAT OR PARAPHRASE):
+Topics: [{past_topics}]
+Core Subjects: [{past_subjects}]
+
+TASK:
+Brainstorm 3 completely different, out-of-the-box, jaw-dropping space/astronomy Reel concepts that people on Instagram in {current_year} immediately share to their Stories or send to friends.
+Avoid overdone beginner cliches (like basic "Sun is big" or generic "Black holes suck things in") unless there is a bizarre, little-known twist or new discovery.
+Select the SINGLE strongest concept with the highest viral hook, awe factor, and visual potential.
+
+Return ONLY valid JSON:
+{{
+  "selected_topic_title": "Catchy, specific title of the winning concept",
+  "core_subject_slug": "lowercase-hyphenated-subject-id (e.g. bootes-void-silence or wasp-76b-iron-rain)",
+  "viral_angle": "Why this blows the viewer's mind in 1 sentence",
+  "opening_hook": "A brutal, scroll-stopping 1.5-second opening line (NO 'Did you know' or 'In space')"
+}}
+"""
+    concept = call_gemini_locked(scout_prompt, temperature=0.98)
+    print(f"   [Scout] Winning Concept: {concept['selected_topic_title']} ({concept['core_subject_slug']})")
+
+    # STEP 1B: Write the tight 20-24 second retention-engineered script + 7 visual cuts
+    director_prompt = f"""
+You are an elite short-form documentary scriptwriter (think Astrum meets high-retention Instagram Reels).
 Today's Date: {current_date}
 
-CREATIVE ANGLE FOR THIS REEL: {chosen_angle}
-RECENT SPACE HEADLINES (use one if mind-blowing, or pick an unforgettable real cosmic phenomenon):
-{json.dumps(headlines[:10])}
+APPROVED CONCEPT:
+- Topic: {concept['selected_topic_title']}
+- Core Subject: {concept['core_subject_slug']}
+- Viral Angle: {concept['viral_angle']}
+- Opening Hook: {concept['opening_hook']}
 
-STRICT ANTI-REPETITION RULE:
-NEVER repeat or closely overlap with any of these already-posted topics:
-[{past_topics}]
+STRICT RETENTION & PACING RULES:
+1. EXACT DURATION TARGET (20 TO 24 SECONDS): Write 54 to 64 words TOTAL across all scenes. Every single word must earn its place. No filler, no slow intros, no "follow for more".
+2. THE 1.5-SECOND HOOK: Start Scene 1 with the shocking hook immediately.
+3. 7 RAPID VISUAL SCENES: Split the script into EXACTLY 7 micro-scenes (7 to 10 words per scene) so the video cuts every ~3.1 seconds to lock viewer attention.
+4. CONCRETE MOVING-VIDEO QUERIES: For each scene, provide a 2-to-3-word concrete space visual query that matches real NASA animations/footage or 4K cosmos videos (e.g., "black hole", "solar flare", "nebula stars", "earth orbit", "jupiter storm", "supernova explosion", "neutron star", "milky way", "astronaut spacewalk", "exoplanet orbit"). NEVER use abstract words like "time", "silence", or "gravity".
+5. SEAMLESS LOOP ENDING: Scene 7 must end on a chilling or awe-inspiring punchline that naturally loops back into Scene 1.
+6. VIRAL {current_year} INSTAGRAM CAPTION:
+   - Line 1: A bold curiosity-gap hook (max 1-2 tasteful emojis).
+   - Line 2: 1 concise mind-blowing takeaway that makes viewers hit Save.
+   - Line 3: A specific, debate-sparking question to drive comments.
+   - Line 4: Exactly 8 high-reach + niche space hashtags for {current_year}.
 
-VIRAL ENGINEERING RULES (FOLLOW STRICTLY):
-1. THE 1.5-SECOND HOOK: Scene 1 MUST open with an immediate, visceral shock, contradiction, or high-stakes scenario. NEVER start with "Did you know", "In space", "Have you ever wondered", or "Today we're talking about".
-2. PACING & LENGTH: Total script MUST be 58 to 72 words (23 to 27 seconds when spoken briskly). Short, punchy, cinematic sentences.
-3. FAST VISUAL CUTS: Split the script into EXACTLY 7 micro-scenes (about 8-11 words per scene) so the visual changes every ~3.5 seconds to lock viewer retention.
-4. CONCRETE VISUAL SEARCH QUERIES: For each scene, provide a 2-to-3-word concrete space visual query that retrieves REAL moving space footage/animations (e.g., "black hole", "solar flare", "nebula stars", "earth orbit", "jupiter storm", "mars surface", "supernova explosion", "astronaut spacewalk", "milky way", "rocket launch"). NEVER use abstract words like "gravity", "time", or "mystery" as search queries.
-5. RE-WATCH LOOP ENDING: Make the final scene hit hard and flow naturally back into the opening hook.
-6. VIRAL INSTAGRAM CAPTION & HASHTAGS:
-   - Line 1: A bold, curiosity-gap hook sentence (no emojis overload, max 1-2 tasteful emojis).
-   - Line 2: 1 short intriguing takeaway that makes people save/share the post.
-   - Line 3: A specific, thought-provoking question that sparks debate in the comments.
-   - Line 4: Exactly 8 high-performing, relevant hashtags tailored for {current_year} (mix broad reach like #space #astronomy #universe #cosmos with niche tags like #astrophysics #spacefacts #nasa #space{current_year}).
-
-Return ONLY valid JSON matching this exact schema:
+Return ONLY valid JSON:
 {{
-  "topic_title": "Short unique topic name",
+  "topic_title": "{concept['selected_topic_title']}",
+  "core_subject_slug": "{concept['core_subject_slug']}",
   "instagram_caption": "Line 1\\n\\nLine 2\\n\\nLine 3\\n\\n#space #astronomy ...",
   "scenes": [
     {{
@@ -158,14 +239,14 @@ Return ONLY valid JSON matching this exact schema:
   ]
 }}
 """
-    return call_gemini_with_rotation(prompt)
+    return call_gemini_locked(director_prompt, temperature=0.88)
 
 
 # ==========================================
 # 4. REAL MOVING VIDEO FETCHER & VALIDATOR
 # ==========================================
 def get_video_info(video_path):
-    """Validates that the file is a real playable video with duration > 3s (never a static image)."""
+    """Validates that the downloaded file is a real moving video with duration >= 3.0s."""
     try:
         cmd = [
             "ffprobe", "-v", "error",
@@ -189,7 +270,7 @@ def fetch_nasa_video_candidates(query, used_ids):
     candidates = []
     try:
         q = urllib.parse.quote(query)
-        url = f"https://images-api.nasa.gov/search?q={q}&media_type=video"
+        url = f"[https://images-api.nasa.gov/search?q=](https://images-api.nasa.gov/search?q=){q}&media_type=video"
         r = requests.get(url, timeout=15).json()
         items = r.get("collection", {}).get("items", [])
         random.shuffle(items)
@@ -199,7 +280,7 @@ def fetch_nasa_video_candidates(query, used_ids):
             full_id = f"nasa_{nasa_id}"
             if full_id in used_ids:
                 continue
-            asset_url = f"https://images-api.nasa.gov/asset/{urllib.parse.quote(nasa_id)}"
+            asset_url = f"[https://images-api.nasa.gov/asset/](https://images-api.nasa.gov/asset/){urllib.parse.quote(nasa_id)}"
             assets = requests.get(asset_url, timeout=15).json()
             hrefs = [a["href"] for a in assets.get("collection", {}).get("items", [])]
 
@@ -225,7 +306,7 @@ def fetch_pixabay_video_candidates(query, used_ids):
     for key in keys:
         try:
             q = urllib.parse.quote(f"{query} space")
-            url = f"https://pixabay.com/api/videos/?key={key}&q={q}&video_type=all&per_page=15"
+            url = f"[https://pixabay.com/api/videos/?key=](https://pixabay.com/api/videos/?key=){key}&q={q}&video_type=all&per_page=15"
             r = requests.get(url, timeout=15)
             if r.status_code != 200:
                 continue
@@ -263,9 +344,8 @@ def try_download_valid_clip(candidates, raw_path, used_ids, history):
                 used_ids.add(media_id)
                 history["media_ids"].append(media_id)
                 return duration
-            else:
-                if os.path.exists(raw_path):
-                    os.remove(raw_path)
+            if os.path.exists(raw_path):
+                os.remove(raw_path)
         except Exception:
             if os.path.exists(raw_path):
                 os.remove(raw_path)
@@ -282,9 +362,8 @@ def download_scene_clips(scenes, history):
     for idx, scene in enumerate(scenes):
         query = scene["search_query"]
         raw_path = f"temp_clips/raw_{idx}.mp4"
-        print(f"[Visuals] Scene {idx+1}/{len(scenes)}: Searching real video for '{query}'...")
+        print(f"[Visuals] Scene {idx+1}/{len(scenes)}: Searching moving video for '{query}'...")
 
-        # Alternate priority between NASA real space animations/footage and Pixabay 4K space visuals
         if idx % 2 == 0:
             sources = [
                 fetch_nasa_video_candidates(query, used_ids),
@@ -303,7 +382,6 @@ def download_scene_clips(scenes, history):
                 if duration > 0:
                     break
 
-        # Guaranteed fallback search so every single scene gets a real moving video
         if duration == 0.0:
             fb_query = random.choice(fallback_queries)
             print(f"[Visuals] Fallback search for Scene {idx+1}: '{fb_query}'...")
@@ -338,9 +416,9 @@ async def generate_voice_and_subs(scenes):
     srt_path = "captions.srt"
 
     try:
-        communicate = edge_tts.Communicate(full_text, VOICE, rate="+7%", boundary="WordBoundary")
+        communicate = edge_tts.Communicate(full_text, VOICE, rate="+8%", boundary="WordBoundary")
     except TypeError:
-        communicate = edge_tts.Communicate(full_text, VOICE, rate="+7%")
+        communicate = edge_tts.Communicate(full_text, VOICE, rate="+8%")
 
     word_events = []
     sentence_events = []
@@ -359,7 +437,6 @@ async def generate_voice_and_subs(scenes):
                 dur_s = chunk["duration"] / 10_000_000
                 sentence_events.append((start_s, start_s + dur_s, chunk["text"].strip()))
 
-    # Fallback if an environment only emits SentenceBoundary events
     if not word_events and sentence_events:
         for s_start, s_end, s_text in sentence_events:
             words = s_text.split()
@@ -369,7 +446,6 @@ async def generate_voice_and_subs(scenes):
             for i, w in enumerate(words):
                 word_events.append((s_start + i * step, s_start + (i + 1) * step, w))
 
-    # Group into punchy 2-to-3 word captions for maximum Instagram retention
     grouped = []
     words_per_line = 3
     idx = 1
@@ -403,14 +479,14 @@ def get_audio_duration(audio_path):
 # 6. FFMPEG HIGH-QUALITY VERTICAL ASSEMBLY
 # ==========================================
 def render_final_reel(clip_records, audio_path, srt_path):
-    total_duration = get_audio_duration(audio_path) + 0.5
+    total_duration = get_audio_duration(audio_path) + 0.45
     scene_duration = total_duration / len(clip_records)
     normalized_clips = []
 
     for idx, (raw_path, raw_dur) in enumerate(clip_records):
         norm_path = f"temp_clips/norm_{idx}.mp4"
 
-        # Smart Midpoint Seek: skips NASA black screens / intro title cards on longer videos
+        # Smart Midpoint Seek: skips NASA black screens / intro slates on longer clips
         seek_start = 0.0
         if raw_dur > scene_duration + 6.0:
             max_seek = min(raw_dur - scene_duration - 1.0, 40.0)
@@ -418,7 +494,6 @@ def render_final_reel(clip_records, audio_path, srt_path):
             if max_seek > min_seek:
                 seek_start = round(random.uniform(min_seek, max_seek), 2)
 
-        # Crisp 1080x1920 30fps center-crop + rich cosmic color grade
         vf = (
             "scale=1080:1920:force_original_aspect_ratio=increase,"
             "crop=1080:1920,"
@@ -451,15 +526,14 @@ def render_final_reel(clip_records, audio_path, srt_path):
     )
 
     final_output = "final_reel.mp4"
-    # Positioned in the Reels safe zone (above IG caption/UI) with bold high-contrast outline
     subtitle_style = (
         "FontName=DejaVu Sans,FontSize=19,Bold=1,PrimaryColour=&H00FFFFFF,"
         "OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1.5,"
-        "Alignment=2,MarginV=105"
+        "Alignment=2,MarginV=110"
     )
 
     if os.path.exists("bg_music.mp3"):
-        # Voiceover boosted & crystal clear (1.35x); background music tucked softly at 7.5% (0.075)
+        # Voiceover crystal clear (1.38x); background music tucked gently at 7% (0.07)
         cmd = [
             "ffmpeg", "-y",
             "-i", concat_video,
@@ -467,8 +541,8 @@ def render_final_reel(clip_records, audio_path, srt_path):
             "-stream_loop", "-1", "-i", "bg_music.mp3",
             "-filter_complex",
             f"[0:v]subtitles={srt_path}:force_style='{subtitle_style}'[v];"
-            f"[1:a]aresample=44100,volume=1.35[vo];"
-            f"[2:a]aresample=44100,volume=0.075[bg];"
+            f"[1:a]aresample=44100,volume=1.38[vo];"
+            f"[2:a]aresample=44100,volume=0.07[bg];"
             f"[vo][bg]amix=inputs=2:duration=first:dropout_transition=2[a]",
             "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
@@ -483,7 +557,7 @@ def render_final_reel(clip_records, audio_path, srt_path):
             "-i", audio_path,
             "-filter_complex",
             f"[0:v]subtitles={srt_path}:force_style='{subtitle_style}'[v];"
-            f"[1:a]aresample=44100,volume=1.35[a]",
+            f"[1:a]aresample=44100,volume=1.38[a]",
             "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
@@ -499,23 +573,39 @@ def render_final_reel(clip_records, audio_path, srt_path):
 # 7. STAGE PUBLIC URL & PUBLISH TO INSTAGRAM
 # ==========================================
 def stage_video_public_url(video_path):
+    # Primary host: Catbox
+    try:
+        with open(video_path, "rb") as f:
+            res = requests.post(
+                "[https://catbox.moe/user/api.php](https://catbox.moe/user/api.php)",
+                data={"reqtype": "fileupload"},
+                files={"fileToUpload": ("reel.mp4", f, "video/mp4")},
+                timeout=90,
+            )
+        res.raise_for_status()
+        public_url = res.text.strip()
+        if public_url.startswith("https://"):
+            print(f"[Staging] Public MP4 URL ready (Catbox): {public_url}")
+            return public_url
+    except Exception as e:
+        print(f"[Staging] Catbox failed ({e}), switching to backup host...")
+
+    # Fallback host: tmpfiles.org direct download link
     with open(video_path, "rb") as f:
         res = requests.post(
-            "https://catbox.moe/user/api.php",
-            data={"reqtype": "fileupload"},
-            files={"fileToUpload": ("reel.mp4", f, "video/mp4")},
+            "[https://tmpfiles.org/api/v1/upload](https://tmpfiles.org/api/v1/upload)",
+            files={"file": ("reel.mp4", f, "video/mp4")},
             timeout=90,
         )
     res.raise_for_status()
-    public_url = res.text.strip()
-    if not public_url.startswith("https://"):
-        raise RuntimeError(f"Failed to stage public video URL: {public_url}")
-    print(f"[Staging] Public MP4 URL ready: {public_url}")
+    raw_url = res.json()["data"]["url"]
+    public_url = raw_url.replace("[https://tmpfiles.org/](https://tmpfiles.org/)", "[https://tmpfiles.org/dl/](https://tmpfiles.org/dl/)")
+    print(f"[Staging] Public MP4 URL ready (tmpfiles): {public_url}")
     return public_url
 
 
 def publish_to_instagram(video_url, caption):
-    base_url = f"https://graph.facebook.com/{IG_API_VERSION}/{IG_USER_ID}"
+    base_url = f"[https://graph.facebook.com/](https://graph.facebook.com/){IG_API_VERSION}/{IG_USER_ID}"
 
     create_res = requests.post(
         f"{base_url}/media",
@@ -538,7 +628,7 @@ def publish_to_instagram(video_url, caption):
     for _ in range(24):
         time.sleep(10)
         status_res = requests.get(
-            f"https://graph.facebook.com/{IG_API_VERSION}/{container_id}",
+            f"[https://graph.facebook.com/](https://graph.facebook.com/){IG_API_VERSION}/{container_id}",
             params={"fields": "status_code,status", "access_token": IG_ACCESS_TOKEN},
             timeout=15,
         ).json()
@@ -569,14 +659,15 @@ def publish_to_instagram(video_url, caption):
 def main():
     history = load_history()
 
-    print("1. Discovering fresh space topic & writing viral script...")
+    print("1. Scouting trending space angles & engineering viral 22s script...")
     script_data = generate_viral_script(history)
     topic = script_data["topic_title"]
+    core_slug = script_data.get("core_subject_slug", topic.lower().replace(" ", "-"))
     caption = script_data["instagram_caption"]
     scenes = script_data["scenes"]
     print(f"   Selected Topic: {topic}")
 
-    print("2. Fetching & validating 7 real moving space videos (NASA + Pixabay)...")
+    print(f"2. Fetching & validating {len(scenes)} real moving space videos (NASA + Pixabay)...")
     clip_records = download_scene_clips(scenes, history)
 
     print("3. Generating neural voiceover & word-level captions...")
@@ -593,6 +684,7 @@ def main():
         print("5. AUTO_PUBLISH_IG is false — skipping Instagram upload.")
 
     history["topics"].append(topic)
+    history["core_subjects"].append(core_slug)
     save_history(history)
     print("Done! Memory saved to history.json.")
 
