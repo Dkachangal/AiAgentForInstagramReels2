@@ -14,6 +14,8 @@ import edge_tts
 # ==========================================
 # 1. CONFIGURATION & SECRETS
 # ==========================================
+HTTPS = "https:" + "//"  # Prevents browsers/editors from auto-converting URLs into Markdown links
+
 GEMINI_KEYS = [k.strip() for k in os.getenv("GEMINI_API_KEYS", "").split(",") if k.strip()]
 PIXABAY_KEYS = [k.strip() for k in os.getenv("PIXABAY_API_KEYS", "").split(",") if k.strip()]
 
@@ -25,29 +27,20 @@ AUTO_PUBLISH_IG = os.getenv("AUTO_PUBLISH_IG", "true").lower() == "true"
 HISTORY_FILE = "history.json"
 VOICE = "en-US-AndrewNeural"  # Deep, authoritative documentary voice
 
-# Priority list of Gemini models (locks onto the first working model+key for the run)
+# Priority model list: tries your exact models first, locks onto the first working combo
 GEMINI_MODELS = [
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-3.1-flash-lite-preview",
     "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-2.5-flash",
 ]
 
-LOCKED_MODEL = None
-LOCKED_KEY = None
+LOCKED_COMBO = None  # Tuple of (model, key, endpoint_type)
 FAILED_COMBOS = set()
-
-
-def clean_url(url: str) -> str:
-    """Strips accidental Markdown [url](url) link wrapping if pasted via rich-text editors."""
-    url = url.strip()
-    md_match = re.match(r"^\[([^\]]+)\]\(([^)]+)\)(.*)\$", url)
-    if md_match:
-        return f"{md_match.group(2)}{md_match.group(3)}"
-    return url
 
 
 # ==========================================
@@ -83,15 +76,15 @@ def save_history(history):
 # ==========================================
 def fetch_live_space_headlines():
     feeds = [
-        "https://www.nasa.gov/news-release/feed/",
-        "https://www.space.com/feeds/all",
-        "https://www.universetoday.com/feed/",
-        "https://phys.org/rss-feed/space-news/",
+        f"{HTTPS}www.nasa.gov/news-release/feed/",
+        f"{HTTPS}www.space.com/feeds/all",
+        f"{HTTPS}www.universetoday.com/feed/",
+        f"{HTTPS}phys.org/rss-feed/space-news/",
     ]
     headlines = []
-    for raw_url in feeds:
+    for url in feeds:
         try:
-            r = requests.get(clean_url(raw_url), timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+            r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
             root = ET.fromstring(r.content)
             for item in root.findall(".//item")[:6]:
                 title = item.findtext("title")
@@ -111,61 +104,73 @@ def _extract_json_from_text(text):
     return json.loads(cleaned)
 
 
-def _send_gemini_request(model, key, prompt, temperature=0.95):
-    base = clean_url("[https://generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)")
-    url = f"{base}/{model}:generateContent"
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": key,
-    }
+def _send_gemini_request(model, key, endpoint_type, prompt, temperature=0.95):
     payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": temperature,
             "responseMimeType": "application/json",
         },
     }
-    res = requests.post(url, headers=headers, json=payload, timeout=40)
+
+    if endpoint_type == "ai_studio":
+        url = f"{HTTPS}generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": key,
+        }
+        res = requests.post(url, headers=headers, json=payload, timeout=40)
+    else:
+        # Vertex AI Express Mode endpoint (used by AQ.* keys)
+        url = f"{HTTPS}aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"
+        headers = {"Content-Type": "application/json"}
+        res = requests.post(url, headers=headers, params={"key": key}, json=payload, timeout=40)
+
     if res.status_code != 200:
-        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
+        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:180]}")
+
     data = res.json()
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     return _extract_json_from_text(text)
 
 
 def call_gemini_locked(prompt, temperature=0.95):
-    global LOCKED_MODEL, LOCKED_KEY
+    global LOCKED_COMBO
 
     if not GEMINI_KEYS:
         raise RuntimeError("No GEMINI_API_KEYS provided in environment.")
 
-    # Reuse the locked (model, key) pair if already verified in this run
-    if LOCKED_MODEL and LOCKED_KEY:
+    # 1. Reuse the locked (model, key, endpoint) if already verified in this run
+    if LOCKED_COMBO is not None:
+        model, key, endpoint_type = LOCKED_COMBO
         try:
-            return _send_gemini_request(LOCKED_MODEL, LOCKED_KEY, prompt, temperature)
+            return _send_gemini_request(model, key, endpoint_type, prompt, temperature)
         except Exception as e:
-            print(f"[Gemini] Locked {LOCKED_MODEL} hit error ({e}), unlocking & failing over...")
-            FAILED_COMBOS.add((LOCKED_MODEL, LOCKED_KEY))
-            LOCKED_MODEL = None
-            LOCKED_KEY = None
+            safe_err = str(e).split("?key=")[0]
+            print(f"[Gemini] Locked {model} ({endpoint_type}) hit error ({safe_err}), unlocking & failing over...")
+            FAILED_COMBOS.add(LOCKED_COMBO)
+            LOCKED_COMBO = None
 
-    # Test priority models across rotated keys; lock the first working combo
+    # 2. Iterate through priority models & rotated keys; lock the first working combo
     shuffled_keys = GEMINI_KEYS.copy()
     random.shuffle(shuffled_keys)
 
     for model in GEMINI_MODELS:
         for key in shuffled_keys:
-            if (model, key) in FAILED_COMBOS:
-                continue
-            try:
-                result = _send_gemini_request(model, key, prompt, temperature)
-                LOCKED_MODEL = model
-                LOCKED_KEY = key
-                print(f"[Gemini] LOCKED active model for this run: {LOCKED_MODEL}")
-                return result
-            except Exception as e:
-                FAILED_COMBOS.add((model, key))
-                print(f"[Gemini] {model} failed ({e}) — blacklisting combo & trying next...")
+            endpoints = ["vertex_express", "ai_studio"] if key.startswith("AQ.") else ["ai_studio", "vertex_express"]
+            for endpoint_type in endpoints:
+                combo = (model, key, endpoint_type)
+                if combo in FAILED_COMBOS:
+                    continue
+                try:
+                    result = _send_gemini_request(model, key, endpoint_type, prompt, temperature)
+                    LOCKED_COMBO = combo
+                    print(f"[Gemini] LOCKED active model for this run: {model} via {endpoint_type}")
+                    return result
+                except Exception as e:
+                    FAILED_COMBOS.add(combo)
+                    safe_err = str(e).split("?key=")[0]
+                    print(f"[Gemini] {model} ({endpoint_type}) failed ({safe_err}) — trying next...")
 
     raise RuntimeError("All configured Gemini models and API keys failed.")
 
@@ -189,7 +194,7 @@ def generate_viral_script(history):
     ]
     chosen_archetype = random.choice(viral_archetypes)
 
-    # Step 1A: Brainstorm 3 out-of-the-box concepts & pick the strongest one
+    # Step 1A: Brainstorm 3 out-of-the-box viral concepts & pick the strongest one
     scout_prompt = f"""
 You are a viral Instagram Reels strategist for a top Space & Astrophysics channel.
 Today's Date: {current_date}
@@ -204,7 +209,7 @@ Core Subjects: [{past_subjects}]
 
 TASK:
 Brainstorm 3 completely different, out-of-the-box, jaw-dropping space/astronomy Reel concepts that people on Instagram in {current_year} immediately share to their Stories or send to friends.
-Avoid overdone beginner cliches (like basic "Sun is big" or generic "Black holes suck things in") unless there is a bizarre, little-known twist or new discovery.
+Avoid overdone beginner cliches (like basic "Sun is big" or generic "Black holes suck things in") unless there is a bizarre, little-known twist or breaking discovery.
 Select the SINGLE strongest concept with the highest viral hook, awe factor, and visual potential.
 
 Return ONLY valid JSON:
@@ -234,7 +239,7 @@ STRICT RETENTION & PACING RULES:
 2. THE 1.5-SECOND HOOK: Start Scene 1 with the shocking hook immediately.
 3. 7 RAPID VISUAL SCENES: Split the script into EXACTLY 7 micro-scenes (7 to 10 words per scene) so the video cuts every ~3.1 seconds to lock viewer attention.
 4. CONCRETE MOVING-VIDEO QUERIES: For each scene, provide a 2-to-3-word concrete space visual query that matches real NASA animations/footage or 4K cosmos videos (e.g., "black hole", "solar flare", "nebula stars", "earth orbit", "jupiter storm", "supernova explosion", "neutron star", "milky way", "astronaut spacewalk", "exoplanet orbit"). NEVER use abstract words like "time", "silence", or "gravity".
-5. SEAMLESS LOOP ENDING: Scene 7 must end on a chilling or awe-inspiring punchline that naturally loops back into Scene 1.
+5. SEAMLESS LOOP ENDING: Scene 7 must end on a chilling or awe-inspiring punchline that naturally loops back into Scene 1 (maximizing replays).
 6. VIRAL {current_year} INSTAGRAM CAPTION:
    - Line 1: A bold curiosity-gap hook (max 1-2 tasteful emojis).
    - Line 2: 1 concise mind-blowing takeaway that makes viewers hit Save.
@@ -285,7 +290,7 @@ def fetch_nasa_video_candidates(query, used_ids):
     candidates = []
     try:
         q = urllib.parse.quote(query)
-        nasa_base = clean_url("[https://images-api.nasa.gov](https://images-api.nasa.gov)")
+        nasa_base = f"{HTTPS}images-api.nasa.gov"
         url = f"{nasa_base}/search?q={q}&media_type=video"
         r = requests.get(url, timeout=15).json()
         items = r.get("collection", {}).get("items", [])
@@ -303,7 +308,7 @@ def fetch_nasa_video_candidates(query, used_ids):
             mp4s = [h for h in hrefs if h.endswith(".mp4") and ("medium" in h or "orig" in h or "mobile" in h)]
             if mp4s:
                 mp4s.sort(key=lambda x: 0 if "medium" in x else (1 if "orig" in x else 2))
-                candidates.append((clean_url(mp4s[0]), full_id))
+                candidates.append((mp4s[0], full_id))
                 if len(candidates) >= 4:
                     break
     except Exception as e:
@@ -318,7 +323,7 @@ def fetch_pixabay_video_candidates(query, used_ids):
 
     keys = PIXABAY_KEYS.copy()
     random.shuffle(keys)
-    pixabay_base = clean_url("[https://pixabay.com/api/videos/](https://pixabay.com/api/videos/)")
+    pixabay_base = f"{HTTPS}pixabay.com/api/videos/"
 
     for key in keys:
         try:
@@ -338,7 +343,7 @@ def fetch_pixabay_video_candidates(query, used_ids):
                 for quality in ["large", "medium", "small"]:
                     v_info = videos.get(quality, {})
                     if v_info.get("url") and v_info.get("width", 0) >= 720:
-                        candidates.append((clean_url(v_info["url"]), vid_id))
+                        candidates.append((v_info["url"], vid_id))
                         break
                 if len(candidates) >= 4:
                     return candidates
@@ -350,7 +355,7 @@ def fetch_pixabay_video_candidates(query, used_ids):
 def try_download_valid_clip(candidates, raw_path, used_ids, history):
     for video_url, media_id in candidates:
         try:
-            with requests.get(clean_url(video_url), stream=True, timeout=45) as r:
+            with requests.get(video_url, stream=True, timeout=45) as r:
                 r.raise_for_status()
                 with open(raw_path, "wb") as f:
                     for chunk in r.iter_content(chunk_size=16384):
@@ -546,11 +551,11 @@ def render_final_reel(clip_records, audio_path, srt_path):
     subtitle_style = (
         "FontName=DejaVu Sans,FontSize=19,Bold=1,PrimaryColour=&H00FFFFFF,"
         "OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1.5,"
-        "Alignment=2,MarginV=110"
+        "Alignment=2,MarginV=115"
     )
 
     if os.path.exists("bg_music.mp3"):
-        # Voiceover crystal clear (1.38x); background music tucked gently at 7% (0.07)
+        # Voiceover crystal clear (1.40x); background music tucked gently at 6.5% (0.065)
         cmd = [
             "ffmpeg", "-y",
             "-i", concat_video,
@@ -558,8 +563,8 @@ def render_final_reel(clip_records, audio_path, srt_path):
             "-stream_loop", "-1", "-i", "bg_music.mp3",
             "-filter_complex",
             f"[0:v]subtitles={srt_path}:force_style='{subtitle_style}'[v];"
-            f"[1:a]aresample=44100,volume=1.38[vo];"
-            f"[2:a]aresample=44100,volume=0.07[bg];"
+            f"[1:a]aresample=44100,volume=1.40[vo];"
+            f"[2:a]aresample=44100,volume=0.065[bg];"
             f"[vo][bg]amix=inputs=2:duration=first:dropout_transition=2[a]",
             "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
@@ -574,7 +579,7 @@ def render_final_reel(clip_records, audio_path, srt_path):
             "-i", audio_path,
             "-filter_complex",
             f"[0:v]subtitles={srt_path}:force_style='{subtitle_style}'[v];"
-            f"[1:a]aresample=44100,volume=1.38[a]",
+            f"[1:a]aresample=44100,volume=1.40[a]",
             "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
@@ -592,7 +597,7 @@ def render_final_reel(clip_records, audio_path, srt_path):
 def stage_video_public_url(video_path):
     # Primary host: Catbox
     try:
-        catbox_url = clean_url("[https://catbox.moe/user/api.php](https://catbox.moe/user/api.php)")
+        catbox_url = f"{HTTPS}catbox.moe/user/api.php"
         with open(video_path, "rb") as f:
             res = requests.post(
                 catbox_url,
@@ -601,15 +606,15 @@ def stage_video_public_url(video_path):
                 timeout=90,
             )
         res.raise_for_status()
-        public_url = clean_url(res.text.strip())
-        if public_url.startswith("https://"):
+        public_url = res.text.strip()
+        if public_url.startswith(HTTPS):
             print(f"[Staging] Public MP4 URL ready (Catbox): {public_url}")
             return public_url
     except Exception as e:
         print(f"[Staging] Catbox failed ({e}), switching to backup host...")
 
     # Fallback host: tmpfiles.org direct download link
-    tmpfiles_url = clean_url("[https://tmpfiles.org/api/v1/upload](https://tmpfiles.org/api/v1/upload)")
+    tmpfiles_url = f"{HTTPS}tmpfiles.org/api/v1/upload"
     with open(video_path, "rb") as f:
         res = requests.post(
             tmpfiles_url,
@@ -617,21 +622,21 @@ def stage_video_public_url(video_path):
             timeout=90,
         )
     res.raise_for_status()
-    raw_url = clean_url(res.json()["data"]["url"])
-    public_url = raw_url.replace("[https://tmpfiles.org/](https://tmpfiles.org/)", "[https://tmpfiles.org/dl/](https://tmpfiles.org/dl/)")
+    raw_url = res.json()["data"]["url"].strip()
+    public_url = raw_url.replace(f"{HTTPS}tmpfiles.org/", f"{HTTPS}tmpfiles.org/dl/")
     print(f"[Staging] Public MP4 URL ready (tmpfiles): {public_url}")
     return public_url
 
 
 def publish_to_instagram(video_url, caption):
-    graph_root = clean_url("[https://graph.facebook.com](https://graph.facebook.com)")
+    graph_root = f"{HTTPS}graph.facebook.com"
     base_url = f"{graph_root}/{IG_API_VERSION}/{IG_USER_ID}"
 
     create_res = requests.post(
         f"{base_url}/media",
         data={
             "media_type": "REELS",
-            "video_url": clean_url(video_url),
+            "video_url": video_url,
             "caption": caption,
             "share_to_feed": "true",
             "access_token": IG_ACCESS_TOKEN,
