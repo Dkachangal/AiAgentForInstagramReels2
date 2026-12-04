@@ -114,14 +114,14 @@ def _send_gemini_request(model, key, endpoint_type, prompt, temperature=0.95):
     }
 
     if endpoint_type == "ai_studio":
-        url = f"{HTTPS}generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        url = f"{HTTPS}[generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent"
         headers = {
             "Content-Type": "application/json",
             "x-goog-api-key": key,
         }
         res = requests.post(url, headers=headers, json=payload, timeout=35)
     else:
-        url = f"{HTTPS}aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"
+        url = f"{HTTPS}[aiplatform.googleapis.com/v1/publishers/google/models/](https://aiplatform.googleapis.com/v1/publishers/google/models/){model}:generateContent"
         headers = {"Content-Type": "application/json"}
         res = requests.post(url, headers=headers, params={"key": key}, json=payload, timeout=35)
 
@@ -322,7 +322,7 @@ def fetch_pixabay_video_candidates(query, used_ids):
 
     keys = PIXABAY_KEYS.copy()
     random.shuffle(keys)
-    pixabay_base = f"{HTTPS}pixabay.com/api/videos/"
+    pixabay_base = f"{HTTPS}[pixabay.com/api/videos/](https://pixabay.com/api/videos/)"
 
     for key in keys:
         try:
