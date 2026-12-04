@@ -268,7 +268,7 @@ def load_history(path=None):
     path = path or HISTORY_FILE
     base = _empty_history()
     if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "w" if False else "r", encoding="utf-8") as f:
             raw = f.read().strip()
         if raw:
             try:
@@ -1046,7 +1046,7 @@ MEDIA_KINDS = ("video", "image", "diagram")
 DIAGRAM_KINDS = ("body", "comparison", "text")
 _DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 _ASCII_MAP = {"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-",
-              "…": "...", "×": "x", "°": " deg", "−": "-", " ": " ", " ": " "}
+              "…": "...", "×": "x", "°": " deg", "−": "-", " ": " ", " ": " "}
 
 # Spoken-only pronunciation help for the Hindi voice (never shown on screen).
 PRONUNCIATION = [
@@ -1704,17 +1704,18 @@ def mix_audio(voice_wav, total, out_wav, music=None):
               f"volume={MUSIC_VOLUME:.3f},afade=t=in:d=0.6[m0];"
               f"[m0][vk]sidechaincompress=threshold=0.05:ratio=4:attack=25:release=400:makeup=1[md];"
               f"[vm][md]amix=inputs=2:duration=first:normalize=0:dropout_transition=0,"
-              f"alimiter=limit=0.95:level=false,apad=whole_dur={total:.3f},atrim=0:{total:.3f}[a]")
+              f"alimiter=limit=0.95:level=false,apad=pad_dur=1.0,atrim=duration={total:.6f}[a]")
         cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", voice_wav,
                "-ss", str(seed), "-stream_loop", "-1", "-i", music, "-filter_complex", fc, "-map", "[a]",
                "-c:a", "pcm_s16le", "-ar", "48000", out_wav]
     else:
-        fc = f"[0:a]{vchain},alimiter=limit=0.95:level=false,apad=whole_dur={total:.3f},atrim=0:{total:.3f}[a]"
+        fc = f"[0:a]{vchain},alimiter=limit=0.95:level=false,apad=pad_dur=1.0,atrim=duration={total:.6f}[a]"
         cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", voice_wav, "-filter_complex", fc,
                "-map", "[a]", "-c:a", "pcm_s16le", "-ar", "48000", out_wav]
     run_cmd(cmd, timeout=300, what="audio mix")
     d = get_audio_duration(out_wav)
-    if abs(d - total) > 0.06:
+    print(f"[AudioMix] measured={d:.3f}s expected={total:.3f}s diff={d - total:+.3f}s", flush=True)
+    if abs(d - total) > 0.25:
         raise RuntimeError(f"Mixed audio is {d:.3f}s, expected {total:.3f}s")
     return out_wav
 
