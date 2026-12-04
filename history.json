@@ -1,0 +1,56 @@
+{
+  "topics": [
+    "Why It Took 8 Years to Stop at Mercury (BepiColombo Just Made It)",
+    "The Zombie Star That Exploded in 1181 and Refused to Die"
+  ],
+  "core_subjects": [
+    "bepicolombo-mercury-orbit-braking-paradox",
+    "sn-1181-zombie-star-pa30"
+  ],
+  "media_ids": [
+    "nasa_JPL-20191101-WHATSUf-0001-1080",
+    "pixabay_390534",
+    "pixabay_60716",
+    "nasa_PIA17000",
+    "pixabay_390149",
+    "pixabay_389589",
+    "pixabay_390553",
+    "pixabay_390146",
+    "nasa_art002e009006",
+    "pixabay_228835",
+    "nasa_IXPE Polarization",
+    "pixabay_390460",
+    "nasa_JPL-20260326-WHATSUf-0001-Whats_Up_April_2026",
+    "pixabay_img_11658",
+    "pixabay_218070",
+    "pixabay_390092",
+    "nasa_GSFC_20190107_TESS_m12853_1stPlanet4k",
+    "pixabay_390359",
+    "nasa_GSFC_20171208_Archive_e000053",
+    "pixabay_3"
+  ],
+  "archetypes": [
+    "Time Dilation & Relativity Mind-Benders (how gravity, black holes or near-light-speed travel break time)",
+    "Scale Shockers (one precise number or comparison that makes the viewer feel tiny)"
+  ],
+  "posts": [
+    {
+      "time": "2026-12-04T16:35:22+00:00",
+      "topic": "Why It Took 8 Years to Stop at Mercury (BepiColombo Just Made It)",
+      "slug": "bepicolombo-mercury-orbit-braking-paradox",
+      "hook": "THE MERCURY BRAKING PARADOX",
+      "anchor": "After More Than 8 Years and Nine Flybys, Bepi-Colombo is Orbiting Mercury",
+      "score": 8.15,
+      "ig_media_id": "18436104331144032"
+    },
+    {
+      "time": "2026-12-04T16:48:46+00:00",
+      "topic": "The Zombie Star That Exploded in 1181 and Refused to Die",
+      "slug": "sn-1181-zombie-star-pa30",
+      "hook": "THIS STAR SURVIVED EXPLODING",
+      "anchor": "A star exploded nearly 850 years ago but somehow survived",
+      "score": 8.55,
+      "ig_media_id": "18136739719840220"
+    }
+  ]
+}
