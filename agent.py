@@ -25,19 +25,29 @@ AUTO_PUBLISH_IG = os.getenv("AUTO_PUBLISH_IG", "true").lower() == "true"
 HISTORY_FILE = "history.json"
 VOICE = "en-US-AndrewNeural"  # Deep, authoritative documentary voice
 
-# Ordered model priority list (locks onto the first working model+key for the entire run)
+# Priority list of Gemini models (locks onto the first working model+key for the run)
 GEMINI_MODELS = [
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3.1-flash-lite-preview",
     "gemini-3-flash-preview",
 ]
 
 LOCKED_MODEL = None
 LOCKED_KEY = None
 FAILED_COMBOS = set()
+
+
+def clean_url(url: str) -> str:
+    """Strips accidental Markdown [url](url) link wrapping if pasted via rich-text editors."""
+    url = url.strip()
+    md_match = re.match(r"^\[([^\]]+)\]\(([^)]+)\)(.*)\$", url)
+    if md_match:
+        return f"{md_match.group(2)}{md_match.group(3)}"
+    return url
 
 
 # ==========================================
@@ -79,9 +89,9 @@ def fetch_live_space_headlines():
         "https://phys.org/rss-feed/space-news/",
     ]
     headlines = []
-    for url in feeds:
+    for raw_url in feeds:
         try:
-            r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+            r = requests.get(clean_url(raw_url), timeout=10, headers={"User-Agent": "Mozilla/5.0"})
             root = ET.fromstring(r.content)
             for item in root.findall(".//item")[:6]:
                 title = item.findtext("title")
@@ -102,7 +112,12 @@ def _extract_json_from_text(text):
 
 
 def _send_gemini_request(model, key, prompt, temperature=0.95):
-    url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model}:generateContent?key={key}"
+    base = clean_url("[https://generativelanguage.googleapis.com/v1beta/models](https://generativelanguage.googleapis.com/v1beta/models)")
+    url = f"{base}/{model}:generateContent"
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": key,
+    }
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -110,9 +125,9 @@ def _send_gemini_request(model, key, prompt, temperature=0.95):
             "responseMimeType": "application/json",
         },
     }
-    res = requests.post(url, json=payload, timeout=40)
+    res = requests.post(url, headers=headers, json=payload, timeout=40)
     if res.status_code != 200:
-        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:180]}")
+        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
     data = res.json()
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     return _extract_json_from_text(text)
@@ -124,7 +139,7 @@ def call_gemini_locked(prompt, temperature=0.95):
     if not GEMINI_KEYS:
         raise RuntimeError("No GEMINI_API_KEYS provided in environment.")
 
-    # 1. If a working model+key is already locked for this run, use it immediately
+    # Reuse the locked (model, key) pair if already verified in this run
     if LOCKED_MODEL and LOCKED_KEY:
         try:
             return _send_gemini_request(LOCKED_MODEL, LOCKED_KEY, prompt, temperature)
@@ -134,7 +149,7 @@ def call_gemini_locked(prompt, temperature=0.95):
             LOCKED_MODEL = None
             LOCKED_KEY = None
 
-    # 2. Iterate through priority models and rotate keys; lock the first one that works
+    # Test priority models across rotated keys; lock the first working combo
     shuffled_keys = GEMINI_KEYS.copy()
     random.shuffle(shuffled_keys)
 
@@ -174,7 +189,7 @@ def generate_viral_script(history):
     ]
     chosen_archetype = random.choice(viral_archetypes)
 
-    # STEP 1A: Brainstorm 3 out-of-the-box pitches & pick the highest viral potential one
+    # Step 1A: Brainstorm 3 out-of-the-box concepts & pick the strongest one
     scout_prompt = f"""
 You are a viral Instagram Reels strategist for a top Space & Astrophysics channel.
 Today's Date: {current_date}
@@ -203,7 +218,7 @@ Return ONLY valid JSON:
     concept = call_gemini_locked(scout_prompt, temperature=0.98)
     print(f"   [Scout] Winning Concept: {concept['selected_topic_title']} ({concept['core_subject_slug']})")
 
-    # STEP 1B: Write the tight 20-24 second retention-engineered script + 7 visual cuts
+    # Step 1B: Write a tight 20-24 second retention-engineered script + 7 visual cuts
     director_prompt = f"""
 You are an elite short-form documentary scriptwriter (think Astrum meets high-retention Instagram Reels).
 Today's Date: {current_date}
@@ -270,7 +285,8 @@ def fetch_nasa_video_candidates(query, used_ids):
     candidates = []
     try:
         q = urllib.parse.quote(query)
-        url = f"[https://images-api.nasa.gov/search?q=](https://images-api.nasa.gov/search?q=){q}&media_type=video"
+        nasa_base = clean_url("[https://images-api.nasa.gov](https://images-api.nasa.gov)")
+        url = f"{nasa_base}/search?q={q}&media_type=video"
         r = requests.get(url, timeout=15).json()
         items = r.get("collection", {}).get("items", [])
         random.shuffle(items)
@@ -280,14 +296,14 @@ def fetch_nasa_video_candidates(query, used_ids):
             full_id = f"nasa_{nasa_id}"
             if full_id in used_ids:
                 continue
-            asset_url = f"[https://images-api.nasa.gov/asset/](https://images-api.nasa.gov/asset/){urllib.parse.quote(nasa_id)}"
+            asset_url = f"{nasa_base}/asset/{urllib.parse.quote(nasa_id)}"
             assets = requests.get(asset_url, timeout=15).json()
             hrefs = [a["href"] for a in assets.get("collection", {}).get("items", [])]
 
             mp4s = [h for h in hrefs if h.endswith(".mp4") and ("medium" in h or "orig" in h or "mobile" in h)]
             if mp4s:
                 mp4s.sort(key=lambda x: 0 if "medium" in x else (1 if "orig" in x else 2))
-                candidates.append((mp4s[0], full_id))
+                candidates.append((clean_url(mp4s[0]), full_id))
                 if len(candidates) >= 4:
                     break
     except Exception as e:
@@ -302,11 +318,12 @@ def fetch_pixabay_video_candidates(query, used_ids):
 
     keys = PIXABAY_KEYS.copy()
     random.shuffle(keys)
+    pixabay_base = clean_url("[https://pixabay.com/api/videos/](https://pixabay.com/api/videos/)")
 
     for key in keys:
         try:
             q = urllib.parse.quote(f"{query} space")
-            url = f"[https://pixabay.com/api/videos/?key=](https://pixabay.com/api/videos/?key=){key}&q={q}&video_type=all&per_page=15"
+            url = f"{pixabay_base}?key={key}&q={q}&video_type=all&per_page=15"
             r = requests.get(url, timeout=15)
             if r.status_code != 200:
                 continue
@@ -321,7 +338,7 @@ def fetch_pixabay_video_candidates(query, used_ids):
                 for quality in ["large", "medium", "small"]:
                     v_info = videos.get(quality, {})
                     if v_info.get("url") and v_info.get("width", 0) >= 720:
-                        candidates.append((v_info["url"], vid_id))
+                        candidates.append((clean_url(v_info["url"]), vid_id))
                         break
                 if len(candidates) >= 4:
                     return candidates
@@ -333,7 +350,7 @@ def fetch_pixabay_video_candidates(query, used_ids):
 def try_download_valid_clip(candidates, raw_path, used_ids, history):
     for video_url, media_id in candidates:
         try:
-            with requests.get(video_url, stream=True, timeout=45) as r:
+            with requests.get(clean_url(video_url), stream=True, timeout=45) as r:
                 r.raise_for_status()
                 with open(raw_path, "wb") as f:
                     for chunk in r.iter_content(chunk_size=16384):
@@ -575,15 +592,16 @@ def render_final_reel(clip_records, audio_path, srt_path):
 def stage_video_public_url(video_path):
     # Primary host: Catbox
     try:
+        catbox_url = clean_url("[https://catbox.moe/user/api.php](https://catbox.moe/user/api.php)")
         with open(video_path, "rb") as f:
             res = requests.post(
-                "[https://catbox.moe/user/api.php](https://catbox.moe/user/api.php)",
+                catbox_url,
                 data={"reqtype": "fileupload"},
                 files={"fileToUpload": ("reel.mp4", f, "video/mp4")},
                 timeout=90,
             )
         res.raise_for_status()
-        public_url = res.text.strip()
+        public_url = clean_url(res.text.strip())
         if public_url.startswith("https://"):
             print(f"[Staging] Public MP4 URL ready (Catbox): {public_url}")
             return public_url
@@ -591,27 +609,29 @@ def stage_video_public_url(video_path):
         print(f"[Staging] Catbox failed ({e}), switching to backup host...")
 
     # Fallback host: tmpfiles.org direct download link
+    tmpfiles_url = clean_url("[https://tmpfiles.org/api/v1/upload](https://tmpfiles.org/api/v1/upload)")
     with open(video_path, "rb") as f:
         res = requests.post(
-            "[https://tmpfiles.org/api/v1/upload](https://tmpfiles.org/api/v1/upload)",
+            tmpfiles_url,
             files={"file": ("reel.mp4", f, "video/mp4")},
             timeout=90,
         )
     res.raise_for_status()
-    raw_url = res.json()["data"]["url"]
+    raw_url = clean_url(res.json()["data"]["url"])
     public_url = raw_url.replace("[https://tmpfiles.org/](https://tmpfiles.org/)", "[https://tmpfiles.org/dl/](https://tmpfiles.org/dl/)")
     print(f"[Staging] Public MP4 URL ready (tmpfiles): {public_url}")
     return public_url
 
 
 def publish_to_instagram(video_url, caption):
-    base_url = f"[https://graph.facebook.com/](https://graph.facebook.com/){IG_API_VERSION}/{IG_USER_ID}"
+    graph_root = clean_url("[https://graph.facebook.com](https://graph.facebook.com)")
+    base_url = f"{graph_root}/{IG_API_VERSION}/{IG_USER_ID}"
 
     create_res = requests.post(
         f"{base_url}/media",
         data={
             "media_type": "REELS",
-            "video_url": video_url,
+            "video_url": clean_url(video_url),
             "caption": caption,
             "share_to_feed": "true",
             "access_token": IG_ACCESS_TOKEN,
@@ -628,7 +648,7 @@ def publish_to_instagram(video_url, caption):
     for _ in range(24):
         time.sleep(10)
         status_res = requests.get(
-            f"[https://graph.facebook.com/](https://graph.facebook.com/){IG_API_VERSION}/{container_id}",
+            f"{graph_root}/{IG_API_VERSION}/{container_id}",
             params={"fields": "status_code,status", "access_token": IG_ACCESS_TOKEN},
             timeout=15,
         ).json()
