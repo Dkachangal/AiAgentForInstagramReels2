@@ -1,0 +1,34 @@
+{
+  "topics": [
+    "Why It Took 8 Years to Stop at Mercury (BepiColombo Just Made It)"
+  ],
+  "core_subjects": [
+    "bepicolombo-mercury-orbit-braking-paradox"
+  ],
+  "media_ids": [
+    "nasa_JPL-20191101-WHATSUf-0001-1080",
+    "pixabay_390534",
+    "pixabay_60716",
+    "nasa_PIA17000",
+    "pixabay_390149",
+    "pixabay_389589",
+    "pixabay_390553",
+    "pixabay_390146",
+    "nasa_art002e009006",
+    "pixabay_228835"
+  ],
+  "archetypes": [
+    "Time Dilation & Relativity Mind-Benders (how gravity, black holes or near-light-speed travel break time)"
+  ],
+  "posts": [
+    {
+      "time": "2026-12-04T16:35:22+00:00",
+      "topic": "Why It Took 8 Years to Stop at Mercury (BepiColombo Just Made It)",
+      "slug": "bepicolombo-mercury-orbit-braking-paradox",
+      "hook": "THE MERCURY BRAKING PARADOX",
+      "anchor": "After More Than 8 Years and Nine Flybys, Bepi-Colombo is Orbiting Mercury",
+      "score": 8.15,
+      "ig_media_id": "18436104331144032"
+    }
+  ]
+}
