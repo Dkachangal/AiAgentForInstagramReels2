@@ -1,0 +1,50 @@
+name: Autonomous Space Reels Factory
+
+on:
+  schedule:
+    # Runs 3 times daily (03:30 UTC = 9:00 AM IST, 09:30 UTC = 3:00 PM IST, 15:30 UTC = 9:00 PM IST)
+    - cron: '30 3,9,15 * * *'
+  workflow_dispatch: # Lets you trigger a test run manually anytime with 1 click
+
+permissions:
+  contents: write # Required so GitHub Actions can save history.json back to the repo
+
+jobs:
+  generate-and-post:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg & Fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Install Python Dependencies
+        run: |
+          pip install requests edge-tts
+
+      - name: Run Space Reels Agent
+        env:
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          PEXELS_API_KEYS: ${{ secrets.PEXELS_API_KEYS }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_API_VERSION: ${{ secrets.IG_API_VERSION }}
+          AUTO_PUBLISH_IG: ${{ secrets.AUTO_PUBLISH_IG }}
+        run: |
+          python agent.py
+
+      - name: Commit Updated Topic & Media History
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add history.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update posted topics & media history" && git push)
