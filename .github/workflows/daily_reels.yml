@@ -45,6 +45,3 @@ jobs:
           git config --local user.name "github-actions[bot]"
           git add history.json
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update posted topics & media history" && git push)
-```[cite: 7]
-
-Note that if you're keeping this file inside `.github/workflows/`, make sure it's named `daily_reels.yml` (or your active workflow filename) and push it to your default branch so GitHub picks up the updated manual-only trigger[cite: 7].
