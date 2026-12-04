@@ -122,15 +122,15 @@ TTS_PITCH = _pitch if re.fullmatch(r"[+-]\d{1,2}Hz", _pitch) else "-2Hz"
 #      "Free of charge" input/output on the Free Tier. Availability is re-checked at runtime with models.list.
 #      The retired/unknown ID "gemini-4-hydrogen" and the older "gemini-3-flash-preview" were removed.
 GEMINI_MODELS = env_list("GEMINI_MODELS") or [
-    "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-3-flash-preview",
 ]
 # Google Search grounding is free (shared 500 RPD) only on these per the pricing page.
-GROUNDED_MODELS = ["gemini-2.5-flash-lite", "gemini-2.5-flash"]
+GROUNDED_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
 # The Vertex "express" endpoint may bill once its own free allowance ends -> opt-in only.
 GEMINI_ALLOW_VERTEX = env_bool("GEMINI_ALLOW_VERTEX", False)
 
@@ -725,7 +725,7 @@ def grounding_sources(data):
     return out[:12]
 
 
-def _send_gemini(model, key, endpoint, prompt, temperature, tools=None, json_mode=True, timeout=90):
+def _send_gemini(model, key, endpoint, prompt, temperature, tools=None, json_mode=True, timeout=240):
     gen = {"temperature": temperature}
     if json_mode and not tools:  # JSON mime type cannot be combined with the search tool
         gen["responseMimeType"] = "application/json"
