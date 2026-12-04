@@ -3,12 +3,14 @@
   "topics": [
     "Why It Took 8 Years to Stop at Mercury (BepiColombo Just Made It)",
     "The Zombie Star That Exploded in 1181 and Refused to Die",
-    "Second-by-Second: Free-Falling Into Jupiter's Liquid Metallic Core"
+    "Second-by-Second: Free-Falling Into Jupiter's Liquid Metallic Core",
+    "The Supernova That Smoldered: A Dying Star That Refused to Explode Fast"
   ],
   "core_subjects": [
     "bepicolombo-mercury-orbit-braking-paradox",
     "sn-1181-zombie-star-pa30",
-    "falling-into-jupiter-atmosphere-core"
+    "falling-into-jupiter-atmosphere-core",
+    "dim-long-lasting-supernova"
   ],
   "media_ids": [
     "nasa_JPL-20191101-WHATSUf-0001-1080",
@@ -35,12 +37,16 @@
     "nasa_GSFC_20130314_Jupiter_m11204_HotSpots",
     "nasa_PIA21981",
     "pixabay_img_8699179",
-    "pixabay_12"
+    "pixabay_12",
+    "pixabay_92334",
+    "pixabay_img_7651376",
+    "pixabay_img_581299"
   ],
   "archetypes": [
     "Time Dilation & Relativity Mind-Benders (how gravity, black holes or near-light-speed travel break time)",
     "Scale Shockers (one precise number or comparison that makes the viewer feel tiny)",
-    "Second-by-Second Survival (what physically happens to a human body at a neutron star, rogue planet or gas-giant core)"
+    "Second-by-Second Survival (what physically happens to a human body at a neutron star, rogue planet or gas-giant core)",
+    "Unsolved Anomalies (real signals, missing stars, giant voids, structures that defy current astrophysics)"
   ],
   "posts": [
     {
@@ -69,6 +75,15 @@
       "anchor": "evergreen",
       "score": 8.94,
       "ig_media_id": "17879981043650623"
+    },
+    {
+      "time": "2026-12-04T23:04:24+00:00",
+      "topic": "The Supernova That Smoldered: A Dying Star That Refused to Explode Fast",
+      "slug": "dim-long-lasting-supernova",
+      "hook": "THE SMOLDERING SUPERNOVA",
+      "anchor": "A Dim, Long-Lasting Supernova That Defies Expectations",
+      "score": 7.99,
+      "ig_media_id": "18002751315020764"
     }
   ],
   "entries": [
@@ -136,6 +151,35 @@
       "publish_status": "published",
       "ig_media_id": "17879981043650623",
       "permalink": "https://www.instagram.com/reel/DgixM7QxH7d/"
+    },
+    {
+      "id": "2026-12-04T23:04:24+00:00-dim-long-lasting-supernova",
+      "title": "The Supernova That Smoldered: A Dying Star That Refused to Explode Fast",
+      "slug": "dim-long-lasting-supernova",
+      "canonical_subject": "low luminosity long duration supernova",
+      "phenomenon": "massive star explosion choked by circumstellar dust cocoon",
+      "key_entities": [
+        "Zwicky Transient Facility",
+        "Pan-STARRS",
+        " circumstellar shell"
+      ],
+      "angle": "Subverts expectations of what a supernova 'should' look like by showing a slow-motion dim stellar death.",
+      "date": "2026-12-04T23:04:24+00:00",
+      "hook": "THE SMOLDERING SUPERNOVA",
+      "archetype": "Unsolved Anomalies (real signals, missing stars, giant voids, structures that defy current astrophysics)",
+      "anchor": "A Dim, Long-Lasting Supernova That Defies Expectations",
+      "score": 7.99,
+      "asset_ids": [
+        "pixabay_92334",
+        "pixabay_img_7651376",
+        "pixabay_img_581299"
+      ],
+      "sources": [
+        "https://www.universetoday.com/articles/a-dim-long-lasting-supernova-that-defies-expectations"
+      ],
+      "publish_status": "published",
+      "ig_media_id": "18002751315020764",
+      "permalink": "https://www.instagram.com/reel/Dgi1zq7te2A/"
     }
   ]
 }
