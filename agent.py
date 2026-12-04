@@ -119,15 +119,14 @@ def _send_gemini_request(model, key, endpoint_type, prompt, temperature=0.95):
             "Content-Type": "application/json",
             "x-goog-api-key": key,
         }
-        res = requests.post(url, headers=headers, json=payload, timeout=40)
+        res = requests.post(url, headers=headers, json=payload, timeout=35)
     else:
-        # Vertex AI Express Mode endpoint (used by AQ.* keys)
         url = f"{HTTPS}aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"
         headers = {"Content-Type": "application/json"}
-        res = requests.post(url, headers=headers, params={"key": key}, json=payload, timeout=40)
+        res = requests.post(url, headers=headers, params={"key": key}, json=payload, timeout=35)
 
     if res.status_code != 200:
-        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:180]}")
+        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:160]}")
 
     data = res.json()
     text = data["candidates"][0]["content"]["parts"][0]["text"]
@@ -151,14 +150,13 @@ def call_gemini_locked(prompt, temperature=0.95):
             FAILED_COMBOS.add(LOCKED_COMBO)
             LOCKED_COMBO = None
 
-    # 2. Iterate through priority models & rotated keys; lock the first working combo
+    # 2. Prioritize ai_studio first across rotated keys; lock the first working combo
     shuffled_keys = GEMINI_KEYS.copy()
     random.shuffle(shuffled_keys)
 
     for model in GEMINI_MODELS:
         for key in shuffled_keys:
-            endpoints = ["vertex_express", "ai_studio"] if key.startswith("AQ.") else ["ai_studio", "vertex_express"]
-            for endpoint_type in endpoints:
+            for endpoint_type in ["ai_studio", "vertex_express"]:
                 combo = (model, key, endpoint_type)
                 if combo in FAILED_COMBOS:
                     continue
@@ -238,7 +236,7 @@ STRICT RETENTION & PACING RULES:
 1. EXACT DURATION TARGET (20 TO 24 SECONDS): Write 54 to 64 words TOTAL across all scenes. Every single word must earn its place. No filler, no slow intros, no "follow for more".
 2. THE 1.5-SECOND HOOK: Start Scene 1 with the shocking hook immediately.
 3. 7 RAPID VISUAL SCENES: Split the script into EXACTLY 7 micro-scenes (7 to 10 words per scene) so the video cuts every ~3.1 seconds to lock viewer attention.
-4. CONCRETE MOVING-VIDEO QUERIES: For each scene, provide a 2-to-3-word concrete space visual query that matches real NASA animations/footage or 4K cosmos videos (e.g., "black hole", "solar flare", "nebula stars", "earth orbit", "jupiter storm", "supernova explosion", "neutron star", "milky way", "astronaut spacewalk", "exoplanet orbit"). NEVER use abstract words like "time", "silence", or "gravity".
+4. CONCRETE MOVING-VIDEO QUERIES: For each scene, provide a 2-to-3-word concrete space visual query that matches real NASA animations/footage or HD cosmos videos (e.g., "black hole", "solar flare", "nebula stars", "earth orbit", "jupiter storm", "supernova explosion", "neutron star", "milky way", "astronaut spacewalk", "exoplanet orbit"). NEVER use abstract words like "time", "silence", or "gravity".
 5. SEAMLESS LOOP ENDING: Scene 7 must end on a chilling or awe-inspiring punchline that naturally loops back into Scene 1 (maximizing replays).
 6. VIRAL {current_year} INSTAGRAM CAPTION:
    - Line 1: A bold curiosity-gap hook (max 1-2 tasteful emojis).
@@ -248,8 +246,8 @@ STRICT RETENTION & PACING RULES:
 
 Return ONLY valid JSON:
 {{
-  "topic_title": "{concept['selected_topic_title']}",
-  "core_subject_slug": "{concept['core_subject_slug']}",
+  "topic_title": {json.dumps(concept['selected_topic_title'])},
+  "core_subject_slug": {json.dumps(concept['core_subject_slug'])},
   "instagram_caption": "Line 1\\n\\nLine 2\\n\\nLine 3\\n\\n#space #astronomy ...",
   "scenes": [
     {{
@@ -305,9 +303,10 @@ def fetch_nasa_video_candidates(query, used_ids):
             assets = requests.get(asset_url, timeout=15).json()
             hrefs = [a["href"] for a in assets.get("collection", {}).get("items", [])]
 
-            mp4s = [h for h in hrefs if h.endswith(".mp4") and ("medium" in h or "orig" in h or "mobile" in h)]
+            # Prefer medium/mobile MP4s (fast 720p/1080p download, avoids massive 500MB files)
+            mp4s = [h for h in hrefs if h.endswith(".mp4") and ("medium" in h or "mobile" in h or "orig" in h)]
             if mp4s:
-                mp4s.sort(key=lambda x: 0 if "medium" in x else (1 if "orig" in x else 2))
+                mp4s.sort(key=lambda x: 0 if "medium" in x else (1 if "mobile" in x else 2))
                 candidates.append((mp4s[0], full_id))
                 if len(candidates) >= 4:
                     break
@@ -340,9 +339,10 @@ def fetch_pixabay_video_candidates(query, used_ids):
                 if vid_id in used_ids or hit.get("duration", 0) < 4:
                     continue
                 videos = hit.get("videos", {})
-                for quality in ["large", "medium", "small"]:
+                # Prefer medium (720p/1080p fast download) before large (4K)
+                for quality in ["medium", "large", "small"]:
                     v_info = videos.get(quality, {})
-                    if v_info.get("url") and v_info.get("width", 0) >= 720:
+                    if v_info.get("url") and v_info.get("width", 0) >= 640:
                         candidates.append((v_info["url"], vid_id))
                         break
                 if len(candidates) >= 4:
@@ -382,7 +382,7 @@ def download_scene_clips(scenes, history):
     fallback_queries = ["galaxy nebula", "earth from space", "solar flare", "stars cosmos", "black hole"]
 
     for idx, scene in enumerate(scenes):
-        query = scene["search_query"]
+        query = scene.get("search_query", "nebula stars")
         raw_path = f"temp_clips/raw_{idx}.mp4"
         print(f"[Visuals] Scene {idx+1}/{len(scenes)}: Searching moving video for '{query}'...")
 
@@ -432,8 +432,16 @@ def format_srt_timestamp(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
 
 
+def get_audio_duration(audio_path):
+    cmd = [
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", audio_path
+    ]
+    return float(subprocess.check_output(cmd).decode().strip())
+
+
 async def generate_voice_and_subs(scenes):
-    full_text = " ".join(s["narration"].strip() for s in scenes)
+    full_text = " ".join(s.get("narration", "").strip() for s in scenes)
     audio_path = "voiceover.mp3"
     srt_path = "captions.srt"
 
@@ -468,6 +476,13 @@ async def generate_voice_and_subs(scenes):
             for i, w in enumerate(words):
                 word_events.append((s_start + i * step, s_start + (i + 1) * step, w))
 
+    if not word_events:
+        total_audio_dur = get_audio_duration(audio_path)
+        words = full_text.split()
+        step = total_audio_dur / max(1, len(words))
+        for i, w in enumerate(words):
+            word_events.append((i * step, (i + 1) * step, w))
+
     grouped = []
     words_per_line = 3
     idx = 1
@@ -489,16 +504,8 @@ async def generate_voice_and_subs(scenes):
     return audio_path, srt_path
 
 
-def get_audio_duration(audio_path):
-    cmd = [
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", audio_path
-    ]
-    return float(subprocess.check_output(cmd).decode().strip())
-
-
 # ==========================================
-# 6. FFMPEG HIGH-QUALITY VERTICAL ASSEMBLY
+# 6. FAST 720P VERTICAL ASSEMBLY (720x1280)
 # ==========================================
 def render_final_reel(clip_records, audio_path, srt_path):
     total_duration = get_audio_duration(audio_path) + 0.45
@@ -516,9 +523,10 @@ def render_final_reel(clip_records, audio_path, srt_path):
             if max_seek > min_seek:
                 seek_start = round(random.uniform(min_seek, max_seek), 2)
 
+        # Crisp 720x1280 30fps vertical HD — renders 2x faster & uploads 3x faster
         vf = (
-            "scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,"
+            "scale=720:1280:force_original_aspect_ratio=increase,"
+            "crop=720:1280,"
             "fps=30,"
             "eq=contrast=1.08:saturation=1.18:brightness=0.01"
         )
@@ -531,7 +539,7 @@ def render_final_reel(clip_records, audio_path, srt_path):
             "-t", f"{scene_duration:.2f}",
             "-vf", vf,
             "-an",
-            "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
             norm_path,
         ]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -549,9 +557,9 @@ def render_final_reel(clip_records, audio_path, srt_path):
 
     final_output = "final_reel.mp4"
     subtitle_style = (
-        "FontName=DejaVu Sans,FontSize=19,Bold=1,PrimaryColour=&H00FFFFFF,"
-        "OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1.5,"
-        "Alignment=2,MarginV=115"
+        "FontName=DejaVu Sans,FontSize=18,Bold=1,PrimaryColour=&H00FFFFFF,"
+        "OutlineColour=&H00000000,BorderStyle=1,Outline=2.5,Shadow=1.2,"
+        "Alignment=2,MarginV=85"
     )
 
     if os.path.exists("bg_music.mp3"):
@@ -567,8 +575,8 @@ def render_final_reel(clip_records, audio_path, srt_path):
             f"[2:a]aresample=44100,volume=0.065[bg];"
             f"[vo][bg]amix=inputs=2:duration=first:dropout_transition=2[a]",
             "-map", "[v]", "-map", "[a]",
-            "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
             "-t", f"{total_duration:.2f}",
             final_output,
         ]
@@ -581,43 +589,66 @@ def render_final_reel(clip_records, audio_path, srt_path):
             f"[0:v]subtitles={srt_path}:force_style='{subtitle_style}'[v];"
             f"[1:a]aresample=44100,volume=1.40[a]",
             "-map", "[v]", "-map", "[a]",
-            "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
             "-t", f"{total_duration:.2f}",
             final_output,
         ]
 
     subprocess.run(cmd, check=True)
+    size_mb = os.path.getsize(final_output) / (1024 * 1024)
+    print(f"   Rendered {final_output} ({size_mb:.2f} MB)")
     return final_output
 
 
 # ==========================================
-# 7. STAGE PUBLIC URL & PUBLISH TO INSTAGRAM
+# 7. DIRECT META UPLOAD + FALLBACK STAGING
 # ==========================================
 def stage_video_public_url(video_path):
-    # Primary host: Catbox
+    headers = {"User-Agent": "SpaceReelsAgent/1.0"}
+
+    # 1. Litterbox (24h direct MP4 hosting)
     try:
-        catbox_url = f"{HTTPS}catbox.moe/user/api.php"
+        litterbox_url = f"{HTTPS}litterbox.catbox.moe/resources/internals/api.php"
         with open(video_path, "rb") as f:
             res = requests.post(
-                catbox_url,
-                data={"reqtype": "fileupload"},
+                litterbox_url,
+                headers=headers,
+                data={"reqtype": "fileupload", "time": "24h"},
                 files={"fileToUpload": ("reel.mp4", f, "video/mp4")},
                 timeout=90,
             )
         res.raise_for_status()
         public_url = res.text.strip()
         if public_url.startswith(HTTPS):
-            print(f"[Staging] Public MP4 URL ready (Catbox): {public_url}")
+            print(f"[Staging] Public MP4 URL ready (Litterbox): {public_url}")
             return public_url
     except Exception as e:
-        print(f"[Staging] Catbox failed ({e}), switching to backup host...")
+        print(f"[Staging] Litterbox failed ({e}), trying 0x0.st...")
 
-    # Fallback host: tmpfiles.org direct download link
+    # 2. 0x0.st direct link
+    try:
+        with open(video_path, "rb") as f:
+            res = requests.post(
+                f"{HTTPS}0x0.st",
+                headers=headers,
+                files={"file": ("reel.mp4", f, "video/mp4")},
+                timeout=90,
+            )
+        res.raise_for_status()
+        public_url = res.text.strip()
+        if public_url.startswith(HTTPS):
+            print(f"[Staging] Public MP4 URL ready (0x0.st): {public_url}")
+            return public_url
+    except Exception as e:
+        print(f"[Staging] 0x0.st failed ({e}), trying tmpfiles.org...")
+
+    # 3. tmpfiles.org direct link
     tmpfiles_url = f"{HTTPS}tmpfiles.org/api/v1/upload"
     with open(video_path, "rb") as f:
         res = requests.post(
             tmpfiles_url,
+            headers=headers,
             files={"file": ("reel.mp4", f, "video/mp4")},
             timeout=90,
         )
@@ -628,43 +659,88 @@ def stage_video_public_url(video_path):
     return public_url
 
 
-def publish_to_instagram(video_url, caption):
+def publish_to_instagram(video_path, caption):
     graph_root = f"{HTTPS}graph.facebook.com"
     base_url = f"{graph_root}/{IG_API_VERSION}/{IG_USER_ID}"
+    container_id = None
 
-    create_res = requests.post(
-        f"{base_url}/media",
-        data={
-            "media_type": "REELS",
-            "video_url": video_url,
-            "caption": caption,
-            "share_to_feed": "true",
-            "access_token": IG_ACCESS_TOKEN,
-        },
-        timeout=30,
-    ).json()
+    # Primary Method: Direct Resumable Binary Upload to Meta (no external host bottlenecks)
+    try:
+        print("[Instagram] Initializing direct resumable upload to Meta...")
+        init_res = requests.post(
+            f"{base_url}/media",
+            data={
+                "media_type": "REELS",
+                "upload_type": "resumable",
+                "caption": caption,
+                "share_to_feed": "true",
+                "access_token": IG_ACCESS_TOKEN,
+            },
+            timeout=30,
+        ).json()
 
-    if "id" not in create_res:
-        raise RuntimeError(f"Instagram container creation failed: {create_res}")
+        if "id" in init_res and "uri" in init_res:
+            container_id = init_res["id"]
+            upload_uri = init_res["uri"]
+            file_size = os.path.getsize(video_path)
+            print(f"[Instagram] Uploading {file_size} bytes directly to Meta container {container_id}...")
 
-    container_id = create_res["id"]
-    print(f"[Instagram] Container created: {container_id}. Waiting for Meta processing...")
+            with open(video_path, "rb") as f:
+                up_res = requests.post(
+                    upload_uri,
+                    headers={
+                        "Authorization": f"OAuth {IG_ACCESS_TOKEN}",
+                        "offset": "0",
+                        "file_size": str(file_size),
+                        "Content-Type": "application/octet-stream",
+                    },
+                    data=f,
+                    timeout=120,
+                )
+            up_res.raise_for_status()
+            print(f"[Instagram] Direct binary upload complete: {up_res.text[:120]}")
+        else:
+            print(f"[Instagram] Resumable init unavailable ({init_res}), falling back to public URL...")
+    except Exception as e:
+        print(f"[Instagram] Direct upload failed ({e}), falling back to public URL...")
+        container_id = None
 
-    for _ in range(24):
+    # Fallback Method: Stage on public host & pass video_url
+    if not container_id:
+        public_url = stage_video_public_url(video_path)
+        create_res = requests.post(
+            f"{base_url}/media",
+            data={
+                "media_type": "REELS",
+                "video_url": public_url,
+                "caption": caption,
+                "share_to_feed": "true",
+                "access_token": IG_ACCESS_TOKEN,
+            },
+            timeout=30,
+        ).json()
+
+        if "id" not in create_res:
+            raise RuntimeError(f"Instagram container creation failed: {create_res}")
+        container_id = create_res["id"]
+
+    print(f"[Instagram] Container {container_id} ready. Waiting for Meta encoding...")
+
+    for attempt in range(45):
         time.sleep(10)
         status_res = requests.get(
             f"{graph_root}/{IG_API_VERSION}/{container_id}",
             params={"fields": "status_code,status", "access_token": IG_ACCESS_TOKEN},
-            timeout=15,
+            timeout=20,
         ).json()
         code = status_res.get("status_code")
-        print(f"[Instagram] Status: {code}")
+        print(f"[Instagram] Poll {attempt + 1}/45 — Status: {code} ({status_res.get('status', '')})")
         if code == "FINISHED":
             break
         if code == "ERROR":
             raise RuntimeError(f"Instagram processing error: {status_res}")
     else:
-        raise TimeoutError("Timed out waiting for Instagram to process the Reel.")
+        raise TimeoutError("Timed out waiting for Instagram to process the Reel after 450s.")
 
     pub_res = requests.post(
         f"{base_url}/media_publish",
@@ -698,13 +774,12 @@ def main():
     print("3. Generating neural voiceover & word-level captions...")
     audio_path, srt_path = asyncio.run(generate_voice_and_subs(scenes))
 
-    print("4. Rendering final 1080x1920 vertical Reel...")
+    print("4. Rendering final 720x1280 vertical HD Reel...")
     final_video = render_final_reel(clip_records, audio_path, srt_path)
 
     if AUTO_PUBLISH_IG:
-        print("5. Uploading & publishing to Instagram...")
-        public_url = stage_video_public_url(final_video)
-        publish_to_instagram(public_url, caption)
+        print("5. Uploading & publishing directly to Instagram...")
+        publish_to_instagram(final_video, caption)
     else:
         print("5. AUTO_PUBLISH_IG is false — skipping Instagram upload.")
 
