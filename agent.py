@@ -1040,7 +1040,9 @@ def pick_concept(history, signals, archetype):
 # 6. STORYBOARD: HINGLISH NARRATION + ENGLISH CAPTIONS + PER-SCENE VISUAL PLAN (validated before any media)
 # ==========================================================================================
 BAD_OPENERS = ("did you know", "in space", "imagine ", "have you ever", "what if you", "welcome", "today we",
-               "क्या आप जानते", "क्या आपको पता", "नमस्ते", "आज हम", "दोस्तों", "hello")
+               "क्या आप जानते", "क्या आपको पता", "नमस्ते", "आज हम", "दोस्तों", "hello",
+               "ever wondered", "in this video", "let's ", "आज के वीडियो", "इस वीडियो", "क्या आपने कभी", "क्या कभी",
+               "आज मैं", "सुनिए", "welcome back", "hey guys", "hi guys")
 ABSTRACT_QUERY = {"time", "silence", "gravity", "fear", "mystery", "infinity", "death", "existence", "space",
                   "universe", "cosmos", "science"}
 MEDIA_KINDS = ("video", "image", "diagram")
@@ -1128,6 +1130,8 @@ def check_script(data, n_scenes=None):
         n = len(narr.split())
         if n < 3 or n > 18:
             errors.append(f"scene {i + 1} narration has {n} words (needs 4-16)")
+        if i == 0 and n > 14:
+            errors.append(f"scene 1 is the hook and has {n} words; it must be 12 words or fewer so it lands in under 4 seconds")
         total_words += n
         all_narr.append(narr)
         cap = english_only(s.get("caption_en"), 64)
@@ -1227,84 +1231,251 @@ def check_script(data, n_scenes=None):
 
 def _script_schema_example():
     scene = {
-        "narration": "Mercury हर साल थोड़ा-थोड़ा सिकुड़ रहा है।",
-        "caption_en": "Mercury is slowly shrinking",
-        "purpose": "states the core claim (fact 1)", "fact_ref": "fact 1",
-        "subject": "Mercury",
-        "visual_concept": "Mercury's cratered grey globe slowly rotating",
-        "visual_keywords": ["mercury", "planet", "craters", "messenger"],
-        "search_queries": ["mercury planet messenger", "mercury surface craters"],
+        "narration": "spoken Hinglish line for THIS scene (5-14 words; scene 1 max 12 words)",
+        "caption_en": "short English meaning of the line (3-8 words)",
+        "purpose": "this scene's job in the retention arc (hook / stakes / reveal / re-hook / payoff / loop) + the fact it uses",
+        "fact_ref": "fact 1",
+        "subject": "the ONE named object shown (English)",
+        "visual_concept": "what the viewer literally sees for THIS line",
+        "visual_keywords": ["subject first", "2-6 English words"],
+        "search_queries": ["concrete 2-4 word query with the subject", "second concrete query"],
         "media": "video",
-        "diagram": {"kind": "body", "labels": ["MERCURY", "4,880 KM WIDE"], "ratio": 0.5},
+        "diagram": {"kind": "body", "labels": ["SHORT ENGLISH LABEL"], "ratio": 0.5},
     }
     return {
         "topic_title": "...", "core_subject_slug": "...", "canonical_subject": "...", "phenomenon": "...",
         "key_entities": ["..."], "angle": "...",
         "on_screen_hook": "2-5 ENGLISH WORDS",
-        "instagram_caption": "Hook line in Hinglish (Roman script, max 2 emojis)\n\nOne save-worthy takeaway\n\n"
-                             "A debate-sparking question\n\n#tag1 #tag2 #tag3 #tag4 #tag5",
+        "instagram_caption": "Line 1: curiosity-gap hook in Hinglish (Roman script, max 2 emojis in the whole caption)\n\n"
+                             "Line 2: one save-worthy takeaway with a searchable keyword\n\n"
+                             "Line 3: an easy, opinionated question that makes people comment (one-word answers welcome)\n\n"
+                             "Optional line 4: one natural 'send this to someone who...' share nudge tied to this topic\n\n"
+                             "#tag1 #tag2 #tag3 #tag4 #tag5",
         "sources": ["https://... (official/peer-reviewed source URLs you are sure exist, or empty)"],
         "scenes": [scene, "... exactly N scene objects"],
     }
 
 
-def write_script(concept, feedback=""):
+def recent_hooks(history, n=12):
+    """On-screen hooks of the most recent reels (newest first) so new hooks never echo old ones."""
+    out = []
+    for e in reversed(history.get("entries", [])):
+        h = str(e.get("hook") or "").strip()
+        if h and h.lower() not in [x.lower() for x in out]:
+            out.append(h)
+        if len(out) >= n:
+            break
+    return out
+
+
+def generate_hook_plan(concept, history):
+    """Dedicated hook pass. Gemini invents several very different opening lines for THIS topic (nothing is
+    hard-coded), scores them harshly, and code validates + ranks them. Returns the winning plan or None
+    (the writer then has to invent the hook itself)."""
+    recent = recent_hooks(history)
+    schema = {"hooks": [{
+        "spoken": "the reel's first spoken line, Hinglish (Devanagari + English science words), 4-12 words",
+        "on_screen": "2-5 ENGLISH ALL-CAPS words shown in the first 2 seconds, no Devanagari",
+        "mechanism": "which psychological trigger this uses, in 2-5 words",
+        "promise": "the exact thing the rest of the reel must reveal to pay this hook off (must be a verified fact)",
+        "scores": {"stop_power": 0, "curiosity": 0, "clarity": 0, "honesty": 0}}]}
+    prompt = f"""
+You are the best short-form hook writer in India. You have studied thousands of Instagram Reels that crossed a
+million views, and you know exactly what makes a thumb freeze in the first 1.5 seconds. Audience: Indian viewers
+(18-35) scrolling fast, often with the sound off, watching Hinglish science content narrated by a Hindi male voice.
+
+TOPIC
+- Title: {concept['title']}
+- Canonical subject: {concept.get('canonical_subject')} | Phenomenon: {concept.get('phenomenon', '')}
+- Why people would care: {concept.get('viral_angle', '')}
+- Rough idea from the scout (improve it, do not just copy it): {concept.get('opening_hook', '')}
+- Verified facts (the ONLY facts a hook may rely on): {json.dumps(concept.get('key_facts', []), ensure_ascii=False)}
+
+TASK: invent 8 genuinely DIFFERENT opening lines for this reel. Each one must use a different psychological
+mechanism that you judge fits THIS topic. Mechanisms to draw from (these are mechanisms, never templates - do not
+copy any wording from this list): a shocking specific number; flatly contradicting something the viewer believes;
+a threat or stake that touches the viewer or Earth; time pressure; a "this was not supposed to be seen" feeling; an
+impossible-sounding claim that is actually true; a direct challenge to the viewer; something scientists still
+cannot explain; a vivid sensory image; starting in the middle of the event; a sentence the brain needs to finish;
+a personal "you" scenario. Invent fresh wording every time - the lines must feel like a human who is genuinely
+stunned by this fact, not like a template.
+
+RULES FOR EVERY HOOK
+- 4-12 words, speakable in under 4 seconds. Natural spoken Hinglish: everyday Hindi in Devanagari, with English
+  science words, names and numbers in Latin script.
+- It must open a LOOP: promise something the reel will really deliver, and never give the answer away.
+- 100% honest. Rely only on the verified facts above. Speculation must sound like speculation. A hook that the
+  reel cannot pay off is a failure, not a hook.
+- Concrete beats abstract: name the object, the number or the scene. No vague "mysterious secret" language.
+- Never start with a greeting, an introduction or a generic opener ("Did you know", "क्या आप जानते हैं",
+  "Imagine", "Hello", "Welcome", "आज हम", "दोस्तों"). No ellipses, dashes or emojis.
+- on_screen must work on its own for someone watching on mute, and must add curiosity rather than repeat the spoken
+  line word for word.
+- Do not echo the style or wording of these recent on-screen hooks: {json.dumps(recent, ensure_ascii=False) if recent else '(none yet)'}
+
+SCORING (1-10, be harsh, use the whole range): stop_power = would a bored scroller freeze?  curiosity = must they
+know the answer?  clarity = is it understood instantly?  honesty = is it fully backed by the verified facts?
+
+Return ONLY JSON in exactly this shape (8 items in "hooks"):
+{json.dumps(schema, indent=1, ensure_ascii=False)}
+"""
+    data = call_gemini_json(prompt, temperature=0.95)
+    recent_l = {r.lower() for r in recent}
+    ranked = []
+    for h in data.get("hooks", []):
+        try:
+            if not isinstance(h, dict):
+                continue
+            spoken = re.sub(r"[#*_`\"“”]+", "", str(h.get("spoken", "")))
+            spoken = re.sub(r"\s*[—–]\s*", ", ", re.sub(r"\.{2,}|…", ",", spoken))
+            spoken = re.sub(r"\s+", " ", spoken).strip()
+            n = len(spoken.split())
+            if n < 3 or n > 13 or spoken.lower().startswith(BAD_OPENERS) or devanagari_ratio(spoken) < 0.25:
+                continue
+            on_screen = english_only(h.get("on_screen"), 40)
+            on_screen = re.sub(r"[^A-Za-z0-9 '?!%\-.,]", "", on_screen or "").strip().upper()
+            if not on_screen or not (2 <= len(on_screen.split()) <= 5) or on_screen.lower() in recent_l:
+                continue
+            sc = h.get("scores") if isinstance(h.get("scores"), dict) else {}
+
+            def g(k):
+                try:
+                    return float(sc.get(k, 0) or 0)
+                except (TypeError, ValueError):
+                    return 0.0
+            if g("honesty") < 8:
+                continue
+            total = 0.40 * g("stop_power") + 0.30 * g("curiosity") + 0.15 * g("clarity") + 0.15 * g("honesty")
+            ranked.append({"spoken": spoken, "on_screen": on_screen, "mechanism": str(h.get("mechanism", ""))[:60],
+                           "promise": str(h.get("promise", ""))[:240], "score": round(total, 2)})
+        except Exception as e:
+            log(f"[Hook] skipped malformed hook: {redact(e)[:80]}")
+    ranked.sort(key=lambda x: -x["score"])
+    for r in ranked[:4]:
+        log(f"[Hook]   {r['score']:.2f}  {r['spoken']}  | {r['on_screen']}  ({r['mechanism']})")
+    if not ranked:
+        return None
+    best = dict(ranked[0])
+    best["alternates"] = [r["spoken"] for r in ranked[1:3]]
+    return best
+
+
+def write_script(concept, feedback="", hook_plan=None, recent=None):
     now = datetime.now(timezone.utc)
     img_human = ", ".join(str(i + 1) for i in sorted(IMAGE_SCENES)) or "none"
+    mid = max(3, NUM_SCENES // 2)
+    if hook_plan:
+        hook_block = f"""APPROVED OPENING HOOK (already chosen for this reel - it is LOCKED)
+- Scene 1 narration, use it word for word: {json.dumps(hook_plan['spoken'], ensure_ascii=False)}
+- on_screen_hook, use it exactly: {json.dumps(hook_plan['on_screen'])}
+- Promise this hook makes (the reel MUST pay it off, honestly, before the end): {json.dumps(hook_plan.get('promise', ''), ensure_ascii=False)}
+Build scene 1's caption_en, subject and visuals around this line, and make scene 2 flow out of it."""
+    else:
+        hook_block = ("NO PRE-APPROVED HOOK: you must invent the strongest possible scene 1 line yourself. Think of 5 "
+                      "very different openings, then write only the best one. It must open a loop (a promise the reel pays off), "
+                      "be concrete (a named object, event or number), be honest, and sound like a person who is genuinely "
+                      "stunned by this fact.")
+    prior = (f"\nRECENT ON-SCREEN HOOKS OF THIS CHANNEL (do not echo their wording or structure): "
+             f"{json.dumps(recent, ensure_ascii=False)}") if recent else ""
     prompt = f"""
-You are an elite Indian short-form science documentary writer (Hinglish narration, high-retention Instagram Reels).
-Date: {now:%B %d, %Y}.
+You are an elite Indian short-form storyteller. Your Instagram Reels get watched to the very end, rewatched, saved
+and shared by millions. This one is narrated in Hinglish for a space & science channel. Date: {now:%B %d, %Y}.
+
+YOUR ONLY JOB: make someone who is mid-scroll STOP inside the first second, and make it hard for them to leave
+before the last line. Facts are the raw material, curiosity is the product. Never sacrifice accuracy for it.
 
 APPROVED CONCEPT
 - Title: {concept['title']}
 - Canonical subject: {concept.get('canonical_subject')}  | Phenomenon: {concept.get('phenomenon', '')}
 - Angle: {concept.get('viral_angle', '')}
-- Hook idea: {concept.get('opening_hook', '')}
 - Verified facts you may use (use NOTHING else as a factual claim): {json.dumps(concept.get('key_facts', []), ensure_ascii=False)}
 - Source hints: {json.dumps(concept.get('source_hints', []) + concept.get('source_urls', []), ensure_ascii=False)}
 
+{hook_block}{prior}
+
 LANGUAGE (very important)
 - "narration" is SPOKEN by a Hindi male voice. Write natural conversational Hinglish like a fluent Indian science
-  YouTuber: Hindi sentence structure in Devanagari, with common English science words, names, acronyms and units
-  kept in English/Latin script (planet, black hole, orbit, gravity, telescope, NASA, km, million).
-  Not stiff textbook Hindi, not full English sentences. Example: "Mercury हर साल थोड़ा-थोड़ा सिकुड़ रहा है।"
+  YouTuber telling a friend something unbelievable: Hindi sentence structure in Devanagari, with common English
+  science words, names, acronyms and units kept in English/Latin script (planet, black hole, orbit, gravity,
+  telescope, NASA, km, million). Everyday spoken Hindi, never stiff textbook or Sanskritised Hindi, never full
+  English sentences. (Style demo only, not a hook: "Mercury हर साल थोड़ा-थोड़ा सिकुड़ रहा है।")
 - Everything that appears ON SCREEN must be plain English with no Devanagari: caption_en, on_screen_hook, diagram labels.
   caption_en = concise accurate English meaning of that scene's line (3-8 words).
 
-STRUCTURE (exactly {NUM_SCENES} scenes, one connected mini-documentary, 25-40 seconds total)
-1. Each scene narration 5-14 words. No filler, no intro, no "follow for more", no ellipses or dashes.
-2. Scene 1: scroll-stopping first line (instant curiosity gap). Never "Did you know"/"क्या आप जानते हैं"/"Imagine"/"Hello".
-3. Escalate curiosity scene by scene; at least one precise number or named object; a clear takeaway near the end.
-4. Last scene: an awe-inspiring payoff that flows naturally back into scene 1 so the reel loops.
-5. Per scene give: purpose (its factual job + which fact it uses), subject (the ONE named object shown, English),
-   visual_concept (what the viewer literally sees for THIS line), visual_keywords (2-6 English words, subject first),
-   search_queries (2-3 concrete 2-4 word queries that include the subject, e.g. "mercury surface craters"; never
-   generic filler like "galaxy", "stars", "space"), media ("video" by default; "image" for a real still photo;
-   "diagram" when the line is a number, comparison or mechanism that no real footage can honestly show),
-   diagram (kind body|comparison|text, 1-3 short ENGLISH labels, ratio = size of 2nd body vs 1st for comparisons).
+VIRAL RETENTION ARCHITECTURE (exactly {NUM_SCENES} scenes, one connected story, 25-40 seconds total)
+- Scene 1 = the hook. It opens a loop and does NOT answer it. Max 12 words.
+- Scene 2 = raise the stakes or make it personal in one breath, add the first concrete detail, and still do not
+  resolve the loop. End it on a turn that makes the next line necessary.
+- Middle scenes = every scene delivers ONE new reveal that makes the previous one stranger, bigger or scarier.
+  Re-hook the viewer every 2-3 scenes (around scene {mid} especially): a twist, a contradiction, "but that is not
+  even the strange part", a number that breaks intuition. Phrase it in your own words each time.
+- Second-last scene = the payoff that finally answers the loop from scene 1, honestly and fully.
+- Last scene = one more mind-bending implication or question that bends back to scene 1 so the reel loops, and makes
+  the viewer want to comment or replay. It must feel like a natural last thought, never "follow for more".
+- Every scene must earn the next two seconds. If a line only explains, cut it or turn it into a question or a reveal.
+- End scene lines on their strongest word. Put the surprising word or number last.
+
+WRITING CRAFT
+- Sound like a stunned person talking, not a narrator reading. Short punchy sentences mixed with a longer one for
+  rhythm. Address the viewer directly (आप / तुम / हम) so the facts touch their life.
+- Be specific: exact numbers, named objects, named missions. At most one number per scene, spoken-friendly.
+- A relatable comparison (distance, time, size) is great ONLY when it is simple arithmetic from a verified fact and
+  you are certain it is correct. Otherwise skip it. Never invent numbers or discoveries.
+- Pick the dominant emotion of this topic (awe, dread, disbelief, wonder) and escalate it. Make it feel
+  new, not like a school lesson.
+- No filler, no intro, no outro, no "follow for more", no ellipses or dashes in narration.
+
+PER-SCENE FIELDS
+1. Each scene narration 5-14 words.
+2. Per scene give: purpose (its job in the retention arc + the fact it uses), subject (the ONE named object shown,
+   English), visual_concept (what the viewer literally sees for THIS line), visual_keywords (2-6 English words,
+   subject first), search_queries (2-3 concrete 2-4 word queries that include the subject, e.g. "mercury surface
+   craters"; never generic filler like "galaxy", "stars", "space"), media ("video" by default; "image" for a real
+   still photo; "diagram" when the line is a number, comparison or mechanism that no real footage can honestly
+   show), diagram (kind body|comparison|text, 1-3 short ENGLISH labels, ratio = size of 2nd body vs 1st for comparisons).
    Scenes {img_human} (1-based) will be shown as STILL images: give them still-photo style queries.
-6. on_screen_hook: 2-5 English ALL-CAPS words for the first 2 seconds (no clickbait lies).
-7. instagram_caption: Hinglish in Roman script (no Devanagari), line 1 curiosity hook (max 2 emojis), line 2 one
-   save-worthy takeaway with a searchable keyword, line 3 a debate question, then exactly 5 relevant hashtags.
-8. Accuracy beats drama: no invented numbers or discoveries; label speculation as such ("scientists का मानना है").
+3. on_screen_hook: 2-5 English ALL-CAPS words for the first 2 seconds (no clickbait lies, it must be paid off).
+4. instagram_caption: Hinglish in Roman script (no Devanagari). Line 1 is the ONLY line shown before "more", so make it
+   a curiosity-gap hook that is different from the spoken hook (max 2 emojis in the whole caption). Line 2: one
+   save-worthy takeaway with a searchable keyword. Line 3: an easy, opinionated question about this topic that people
+   can answer in one word in the comments. Optional line 4: one natural "send this to someone who..." nudge. Then
+   exactly 5 relevant hashtags (mix of niche and broad).
+5. Accuracy beats drama: no invented numbers or discoveries; label speculation as such ("scientists का मानना है").
 {('FIX THESE PROBLEMS FROM YOUR LAST ATTEMPT: ' + feedback) if feedback else ''}
 
 Return ONLY JSON in this shape (scenes must really contain {NUM_SCENES} objects):
 {json.dumps(_script_schema_example(), indent=1, ensure_ascii=False)}
 """
-    return call_gemini_json(prompt, temperature=0.85)
+    return call_gemini_json(prompt, temperature=0.9)
 
 
-def edit_script(script, concept):
+def edit_script(script, concept, hook_plan=None):
     slim = {k: v for k, v in script.items() if k != "scenes"}
     slim["scenes"] = [{k: s[k] for k in ("narration", "caption_en", "purpose", "fact_ref", "subject", "visual_concept",
                                          "visual_keywords", "search_queries", "media", "diagram")}
                       for s in script["scenes"]]
+    lock = ""
+    if hook_plan:
+        lock = (f"- Scene 1 is a locked, pre-approved hook ({json.dumps(hook_plan['spoken'], ensure_ascii=False)}) and "
+                f"on_screen_hook is {json.dumps(hook_plan['on_screen'])}. Keep both exactly; you may only change them if "
+                f"they are factually wrong. Make sure the rest of the reel pays off its promise.\n")
     prompt = f"""
-You are a ruthless retention editor and science fact-checker for Hinglish Instagram Reels. Review this storyboard as
-ONE connected mini-documentary and return the SAME JSON shape, improved. Checklist - fix anything that fails:
-- Scene 1 stops the scroll in under 2 seconds; curiosity escalates; no filler; clear takeaway; ending loops to scene 1.
-- Narration sounds like natural spoken Hinglish (Hindi in Devanagari + common English science terms in Latin).
+You are a ruthless viral-retention editor and science fact-checker for Hinglish Instagram Reels. You know that
+viewers decide in under 2 seconds and that most of them leave at the first boring or explanatory line. Review this
+storyboard as ONE connected story and return the SAME JSON shape, improved. Checklist - fix anything that fails:
+{lock}- HOOK: scene 1 stops the scroll in under 2 seconds, is concrete, opens a loop and does not answer it. If it does
+  not, rewrite it into something a stunned person would actually say (max 12 words) and update on_screen_hook so it
+  matches. No greeting, no generic opener, no "did you know".
+- LOOP: the promise made in scene 1 is really paid off near the end, and nothing is revealed too early.
+- ESCALATION: every scene adds a new reveal, twist or higher stake; cut or sharpen any scene that merely explains.
+  A re-hook (a twist or contradiction that renews curiosity) appears every 2-3 scenes.
+- RHYTHM: short punchy spoken lines, the strongest word at the end of each line, no two scenes with the same shape.
+- PERSONAL: at least one line speaks directly to the viewer so the fact touches their life.
+- ENDING: the last scene bends back toward scene 1 so the reel loops, and leaves a question or implication that makes
+  people comment or replay. No "follow for more".
+- CAPTION: line 1 is a curiosity-gap hook (it is the only line visible before "more"), then a save-worthy takeaway, then
+  an easy opinion question, then exactly 5 hashtags, max 2 emojis, Roman-script Hinglish.
+- Narration sounds like natural spoken Hinglish (Hindi in Devanagari + common English science terms in Latin), not stiff.
 - No claim outside these verified facts: {json.dumps(concept.get('key_facts', []), ensure_ascii=False)}
 - Every visual_concept/search_query literally illustrates its own line and names the scene subject; replace any
   generic filler query (random galaxy, stars, earth) with a specific one or set media to "diagram".
@@ -1314,7 +1485,7 @@ ONE connected mini-documentary and return the SAME JSON shape, improved. Checkli
 STORYBOARD:
 {json.dumps(slim, ensure_ascii=False)}
 """
-    return call_gemini_json(prompt, temperature=0.5)
+    return call_gemini_json(prompt, temperature=0.6)
 
 
 def verify_script(script, concept):
@@ -1354,22 +1525,40 @@ def build_script(history, signals):
     log(f"   Archetype: {archetype[:70]}")
     concept = pick_concept(history, signals, archetype)
 
+    hook_plan = None
+    try:
+        hook_plan = generate_hook_plan(concept, history)
+        if hook_plan:
+            log(f"[Hook] Chosen ({hook_plan['mechanism']}): {hook_plan['spoken']}  | {hook_plan['on_screen']}")
+        else:
+            log("[Hook] No hook passed validation; the writer will invent its own.")
+    except Exception as e:
+        log(f"[Hook] Hook pass skipped ({redact(e)[:100]}); the writer will invent its own.")
+    recent = recent_hooks(history)
+
     feedback, script = "", None
     for attempt in range(4):
-        raw = write_script(concept, feedback)
+        raw = write_script(concept, feedback, hook_plan, recent)
         for k in ("topic_title", "core_subject_slug", "canonical_subject"):
             raw[k] = concept.get("title") if k == "topic_title" else concept.get(k)
         raw.setdefault("phenomenon", concept.get("phenomenon", ""))
         raw.setdefault("key_entities", concept.get("key_entities", []))
+        if hook_plan:
+            raw["on_screen_hook"] = hook_plan["on_screen"]
+            first = ((raw.get("scenes") or [{}])[0] or {}) if isinstance(raw.get("scenes"), list) else {}
+            if isinstance(first, dict) and hook_plan["spoken"].split()[:2] != str(first.get("narration", "")).split()[:2]:
+                log("[Hook] Writer reworded the approved hook in scene 1 (kept as written).")
         clean, errs = check_script(raw)
         if errs:
             feedback = "; ".join(errs)
             log(f"[Script] Attempt {attempt + 1} rejected: {feedback[:300]}")
             continue
         try:
-            edited = edit_script(clean, concept)
+            edited = edit_script(clean, concept, hook_plan)
             for k in ("topic_title", "core_subject_slug", "canonical_subject", "phenomenon", "key_entities"):
                 edited[k] = clean[k]
+            if hook_plan:
+                edited["on_screen_hook"] = hook_plan["on_screen"]
             edited.setdefault("sources", clean["sources"])
             clean2, errs2 = check_script(edited)
             if not errs2:

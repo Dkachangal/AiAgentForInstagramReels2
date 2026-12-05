@@ -14,7 +14,8 @@ Pipeline (one Reel per run)
   4. Voice             : per-scene edge-tts synthesis (Hindi male voice, default hi-IN-MadhurNeural), silence-trimmed,
                          checked for gaps, concatenated sample-exactly with a short fixed pause -> exact scene timings.
   5. Media             : candidates ranked by real metadata relevance to each scene's subject; unrelated footage is
-                         rejected; fallback = relevant still -> honest generated diagram. Never re-uses a clip.
+                         rejected. Fallback tiers (strict -> scene topic -> reel topic -> generic space) search simple
+                         stock-friendly terms, so a generated diagram is only the very last resort. Never re-uses a clip.
   6. Render            : 720x1280, 30 fps, H.264 yuv420p, AAC, +faststart. English-only captions (ASS, PlayRes 720x1280).
   7. QA                : ffprobe format checks, silence / level checks on the rendered audio, duration/sync checks.
   8. Publish (optional): Instagram Graph API (AUTO_PUBLISH_IG). History is only marked "published" after Instagram
@@ -1862,8 +1863,9 @@ def validate_visible_text(ass_text):
 
 
 # ==========================================================================================
-# 10. MEDIA: metadata-ranked, scene-validated candidates (NASA first, then Pixabay / Pexels)
-#     -> relevant still -> honest generated diagram. No random filler, no clip reuse.
+# 10. MEDIA: metadata-ranked, scene-validated candidates (NASA, Pixabay, Pexels)
+#     strict subject match -> scene-topic -> reel-topic -> generic space footage -> (last resort) generated diagram.
+#     Off-topic stock is always rejected; no clip reuse.
 # ==========================================================================================
 OFFTOPIC = re.compile(
     r"\b(office|business|businessman|businesswoman|meeting|press|conference|briefing|interview|podium|speech|"
@@ -2069,14 +2071,16 @@ def _slug_words(url):
     return " ".join(re.findall(r"[a-z]+", path.lower().replace("videos", " ").replace("photos", " ")))
 
 
-def pixabay_candidates(query, kind):
+def pixabay_candidates(query, kind, page=1):
     if not PIXABAY_KEYS:
         return []
+    extra = {"page": page} if page > 1 else {}
     if kind == "video":
-        hits = _pixabay("video", {"q": query[:100], "video_type": "all", "per_page": 30, "safesearch": "true"})
+        hits = _pixabay("video", {"q": query[:100], "video_type": "all", "per_page": 30, "safesearch": "true",
+                                  **extra})
     else:
         hits = _pixabay("image", {"q": query[:100], "image_type": "all", "per_page": 30, "safesearch": "true",
-                                  "min_width": 1000})
+                                  "min_width": 1000, **extra})
     out = []
     for hit in hits:
         cid = f"pixabay_{hit['id']}" if kind == "video" else f"pixabay_img_{hit['id']}"
@@ -2135,6 +2139,232 @@ SOURCES = {"nasa": (nasa_candidates, nasa_resolve), "pixabay": (pixabay_candidat
            "pexels": (pexels_candidates, pexels_resolve)}
 
 
+# ---- Fallback tiers: used ONLY when the strict subject match above finds nothing for a scene ----
+# Pixabay tags are generic ("supernova, star, galaxy"), so niche scene subjects ("progenitor star", "circumstellar
+# gas shell") never appear in them. These tiers translate the scene into simple stock-friendly search terms and
+# accept any clip that is clearly about that topic. A generated diagram is now only the very last resort.
+REAL_MEDIA_FOR_DIAGRAM_SCENES = env_bool("REAL_MEDIA_FOR_DIAGRAM_SCENES", True)  # false => keep writer-planned diagrams
+FALLBACK_TIERS = ("strict", "scene", "reel", "generic")
+
+
+def _wb(pattern):
+    """Word-bounded, plural-tolerant regex over text normalised with _norm_text()."""
+    return re.compile(r"(?<![a-z0-9])(?:" + pattern + r")(?:s|es)?(?![a-z0-9])", re.I)
+
+
+# (name, trigger words found in the scene text, simple stock queries, words that make a clip on-topic)
+_STOCK_RAW = [
+    ("supernova",
+     r"supernovae?|kilonova|nova|explosion|explode[sd]?|exploding|stellar death|dying star|progenitor|remnant|blast|"
+     r"shock ?wave|smolder\w*|collaps\w*",
+     ["supernova", "star explosion", "nebula"],
+     r"supernovae?|nova|explosion|explode[sd]?|nebula|remnant|stellar|blast|shock ?wave"),
+    ("black hole",
+     r"black hole|blackhole|event horizon|accretion|singularity|quasar|spaghettification|sagittarius a|m87|hawking",
+     ["black hole", "accretion disk", "quasar"],
+     r"black hole|blackhole|accretion|event horizon|singularity|quasar|wormhole"),
+    ("compact star",
+     r"neutron star|pulsar|magnetar|white dwarf|red giant|dwarf star|stellar remnant",
+     ["neutron star", "pulsar", "star"],
+     r"neutron|pulsar|magnetar|white dwarf|red giant|dwarf|stellar|star"),
+    ("nebula",
+     r"nebula|gas cloud|gas shell|circumstellar|dust cloud|interstellar|molecular cloud|protostar|star formation|"
+     r"stellar nursery|carina|pillars of creation|shell",
+     ["nebula", "space gas cloud", "star formation"],
+     r"nebulae?|stellar|star|cosmic|space|galaxy|supernova|universe"),
+    ("galaxy",
+     r"galax\w*|milky way|andromeda|cosmic web|void|supercluster|cluster|universe|big bang|dark matter|dark energy|"
+     r"cmb|microwave background|cold spot|expansion|redshift|hubble tension|billion light|light year|deep field",
+     ["galaxy", "universe", "milky way"],
+     r"galax\w*|milky way|universe|cosmos|cosmic|nebula|spiral|andromeda|deep space"),
+    ("sun",
+     r"sun|solar|sunspot|corona|flare|cme|coronal|heliosphere|geomagnetic|sunlight|aditya",
+     ["sun", "solar flare", "sun corona"],
+     r"sun|solar|sunspot|corona|flare|star|stellar"),
+    ("moon",
+     r"moon|lunar|regolith|artemis|chandrayaan|apollo|crater",
+     ["moon", "moon surface", "lunar"],
+     r"moon|lunar|crater|regolith|artemis|apollo"),
+    ("mars",
+     r"mars|martian|olympus mons|valles|perseverance|curiosity rover|red planet",
+     ["mars", "mars surface", "mars rover"],
+     r"mars|martian|rover|red planet|olympus"),
+    ("planet",
+     r"planet|exoplanet|jupiter|saturn|venus|mercury|neptune|uranus|pluto|rogue planet|habitable|trappist|proxima|"
+     r"alien world|super earth|gas giant",
+     ["planet", "exoplanet", "alien planet"],
+     r"planet|exoplanet|jupiter|saturn|venus|mercury|neptune|uranus|pluto|alien world|gas giant|atmosphere"),
+    ("small bodies",
+     r"comet|asteroid|meteor|meteorite|bennu|apophis|oumuamua|kuiper|oort|halley|interstellar object",
+     ["comet", "asteroid", "meteor"],
+     r"comet|asteroid|meteor|meteorite|kuiper|bennu|apophis"),
+    ("aurora",
+     r"aurora|northern lights|southern lights|borealis",
+     ["aurora", "northern lights"],
+     r"aurora|northern lights|southern lights|borealis"),
+    ("astronaut",
+     r"astronaut|iss|space station|spacewalk|cosmonaut|microgravity|zero gravity|crew|shuttle|gaganyaan",
+     ["astronaut", "space station", "spacewalk"],
+     r"astronaut|space station|iss|spacewalk|cosmonaut|shuttle|spacecraft|orbit"),
+    ("telescope",
+     r"telescope|radio|signal|observatory|jwst|james webb|hubble|antenna|frb|fast radio|seti",
+     ["radio telescope", "telescope", "observatory"],
+     r"telescope|radio|observatory|antenna|dish|satellite|array|jwst|webb|hubble|seti"),
+    ("spacecraft",
+     r"spacecraft|satellite|probe|rover|voyager|orbiter|lander|starship|rocket|launch|starlink|parker|mission",
+     ["spacecraft", "satellite", "space probe"],
+     r"spacecraft|satellite|probe|rover|voyager|orbiter|lander|starship|rocket|launch|space station"),
+    ("earth",
+     r"earth|prithvi|globe|climate|atmosphere|ozone|magnetic field|magnetosphere|biosphere",
+     ["earth from space", "planet earth", "earth"],
+     r"earth|globe|planet|orbit|atmosphere"),
+    ("spacetime",
+     r"spacetime|space time|wormhole|gravitational|relativity|time dilation|warp|einstein|gravity",
+     ["spacetime", "wormhole", "gravity space"],
+     r"spacetime|space time|wormhole|gravitational|relativity|warp|einstein|black hole|gravity"),
+    ("stars",
+     r"star|stellar|constellation|betelgeuse|sirius|red giant|vanishing|night sky|binary",
+     ["stars", "star", "night sky stars"],
+     r"star|stellar|constellation|night sky|starry|milky way|galaxy"),
+]
+STOCK_TOPICS = [(n, _wb(trig), qs, match) for n, trig, qs, match in _STOCK_RAW]
+GENERIC_SPACE_RX = _wb(r"space|galax\w*|nebula\w*|star|stellar|universe|cosmos|cosmic|planet|astronomy|milky way|"
+                       r"supernova|telescope|satellite|moon|lunar|sun|solar|aurora|comet|asteroid|astronaut|orbit|"
+                       r"constellation|night sky")
+GENERIC_STOCK_QUERIES = ["nebula", "galaxy", "stars", "space"]
+_SEARCH_CACHE = {}
+
+
+def _scene_text(s):
+    return " ".join([str(s.get("subject", "")), " ".join(s.get("visual_keywords") or []),
+                     " ".join(s.get("search_queries") or []), str(s.get("visual_concept", "")),
+                     str(s.get("caption_en", ""))])
+
+
+def stock_plan(text, by="position", cap=4):
+    """Turns free text (a scene, or the whole reel) into (simple stock queries, on-topic regex).
+    by='position': topics that appear first in the text win (scene subject comes first).
+    by='count'   : the topics mentioned most often win (reel-wide plan)."""
+    t = _norm_text(text)
+    found = []
+    for name, trig, qs, match in STOCK_TOPICS:
+        ms = list(trig.finditer(t))
+        if ms:
+            found.append((ms[0].start() if by == "position" else -len(ms), ms[0].start(), name, qs, match))
+    found.sort(key=lambda x: (x[0], x[1]))
+    found = found[:2]
+    queries, patterns = [], []
+    ent = primary_entity(t)
+    if ent:
+        aliases = [a for a in ENTITY_ALIASES.get(ent, [ent]) if not _DEVANAGARI.search(a)] or [ent]
+        q = " ".join(re.sub(r"[^a-z0-9 ]", " ", aliases[0].lower()).split()[:3])
+        if q:
+            queries.append(q)
+        patterns.append("|".join(re.escape(_norm_text(a)) for a in aliases))
+    for _, _, _, qs, match in found:
+        for q in qs:
+            if q not in queries:
+                queries.append(q)
+        patterns.append(match)
+    if not queries:
+        return [], None
+    return queries[:cap], _wb("|".join(patterns))
+
+
+def score_topical(meta, terms, rx, bonus_rx=None):
+    """Relaxed relevance for the fallback tiers. Still rejects off-topic stock (people, offices, cities, logos...),
+    launch footage when the scene is not about a launch, and clips of a different planet/moon. Returns (score, reasons)."""
+    title, tags, slug = meta.get("title", ""), meta.get("tags", ""), meta.get("slug", "")
+    if OFFTOPIC.search(title) or OFFTOPIC.search(tags) or OFFTOPIC.search(slug):
+        return -10, ["off-topic words (people/office/city/press/logo...)"]
+    if LAUNCH_RX.search(title + " " + tags) and not terms["launch_ok"]:
+        return -10, ["rocket/launch footage but the scene is not about a launch"]
+    body = _norm_text(" ".join([title, meta.get("description", ""), tags, slug]))
+    hits = {m.group(0) for m in rx.finditer(body)}
+    if not hits:
+        return -5, ["not about this topic"]
+    ent = terms["entity"]
+    if ent and ent in SOLAR_BODIES:
+        other = find_entities(" ".join([title, tags, slug])) & SOLAR_BODIES
+        other -= {ent, ENTITY_PARENT.get(ent, "")}
+        other -= {e for e, par in ENTITY_PARENT.items() if par == ent}
+        if other and ent not in find_entities(body):
+            return -4, [f"about {', '.join(sorted(other))}"]
+    score = 1.0 * min(4, len(hits))
+    reasons = [f"{len(hits)} topic words"]
+    if bonus_rx is not None:
+        b = {m.group(0) for m in bonus_rx.finditer(body)}
+        if b:
+            score += 1.5 * min(3, len(b))
+            reasons.append(f"{len(b)} reel-topic words")
+    if _has_alias(body, terms["aliases"]):
+        score += 2
+        reasons.append("scene subject in metadata")
+    sup = len(terms["support"] & _tokens(body))
+    score += min(5, sup) * 0.4
+    if VIDEO_GOOD.search(body):
+        score += 0.5
+    if meta.get("source") == "nasa":
+        score += 0.6
+    return round(score, 2), reasons
+
+
+def _search_cached(name, q, kind, page=1):
+    key = (name, q, kind, page)
+    if key not in _SEARCH_CACHE:
+        if page > 1:
+            first = _SEARCH_CACHE.get((name, q, kind, 1)) or []
+            if name != "pixabay" or len(first) < 30:  # no second page exists
+                _SEARCH_CACHE[key] = []
+                return []
+            _SEARCH_CACHE[key] = pixabay_candidates(q, kind, page)
+        else:
+            _SEARCH_CACHE[key] = SOURCES[name][0](q, kind)
+    return [dict(c) for c in _SEARCH_CACHE[key]]
+
+
+def rank_fallback_candidates(scene, kind, used, tier, reel_text=""):
+    """tier 'scene'  : simple terms for THIS scene's topic.
+       tier 'reel'   : simple terms for the reel's overall topic (still clearly on-topic footage).
+       tier 'generic': space footage that matches the reel's theme as far as possible."""
+    terms = scene_terms(scene)
+    bonus = None
+    if tier == "scene":
+        queries, rx = stock_plan(_scene_text(scene), "position", cap=3)
+        pages, minimum = (1,), 1.5
+    elif tier == "reel":
+        queries, rx = stock_plan(reel_text, "count", cap=4)
+        pages, minimum = (1, 2), 1.5
+    else:
+        rq, bonus = stock_plan(reel_text, "count", cap=2)
+        queries = list(dict.fromkeys(rq + GENERIC_STOCK_QUERIES))[:5]
+        rx = GENERIC_SPACE_RX
+        pages, minimum = (1, 2), 1.0
+    if not queries or rx is None:
+        return []
+    pool, seen = [], set()
+    for q in queries:
+        for page in pages:
+            for name in SOURCES:
+                if page > 1 and name != "pixabay":
+                    continue
+                for c in _search_cached(name, q, kind, page):
+                    if c["id"] in seen or c["id"] in used:
+                        continue
+                    seen.add(c["id"])
+                    if kind == "video" and c.get("duration") and float(c["duration"]) < 3:
+                        continue
+                    sc, why = score_topical(c, terms, rx, bonus)
+                    c["score"], c["why"], c["query"] = sc, why, q
+                    pool.append(c)
+    ok = sorted([c for c in pool if c["score"] >= minimum], key=lambda c: (-c["score"], c["id"]))
+    log(f"   scene {scene['index'] + 1} [{kind}] fallback '{tier}' ({' | '.join(queries[:3])}): "
+        f"{len(ok)} usable / {len(pool) - len(ok)} rejected")
+    for c in ok[:3]:
+        log(f"      {c['score']:5.1f} {c['id']}  {(c['title'] or c['tags'] or c['slug'])[:70]}")
+    return ok
+
+
 def rank_scene_candidates(scene, kind, used):
     terms = scene_terms(scene)
     pool, seen = [], set()
@@ -2159,10 +2389,12 @@ def rank_scene_candidates(scene, kind, used):
     return ok
 
 
-def fetch_scene_asset(scene, kind, need, used, workdir=TEMP_DIR):
+def fetch_scene_asset(scene, kind, need, used, workdir=TEMP_DIR, tier="strict", reel_text=""):
     ext = "mp4" if kind == "video" else "jpg"
     raw = os.path.join(workdir, f"raw_{scene['index']}.{ext}")
-    for c in rank_scene_candidates(scene, kind, used)[:4]:
+    ranked = (rank_scene_candidates(scene, kind, used) if tier == "strict"
+              else rank_fallback_candidates(scene, kind, used, tier, reel_text))
+    for c in ranked[:4]:
         try:
             urls = SOURCES[c["source"]][1](c)
         except Exception as e:
@@ -2189,7 +2421,7 @@ def fetch_scene_asset(scene, kind, need, used, workdir=TEMP_DIR):
             return {"kind": kind, "path": raw, "duration": info["duration"], "id": c["id"], "w": info["width"],
                     "h": info["height"], "source": c["source"], "url": clean_url(url), "page": c.get("page", ""),
                     "title": (c["title"] or c["tags"] or c["slug"])[:160], "score": c["score"], "why": c["why"],
-                    "query": c["query"], "license": c.get("license", "")}
+                    "query": c["query"], "license": c.get("license", ""), "tier": tier}
     return None
 
 
@@ -2200,22 +2432,28 @@ def select_scene_media(scenes, timeline, history, workdir=TEMP_DIR):
     for e in history.get("entries", []):
         used |= set(e.get("asset_ids") or [])
     chosen = []
+    reel_text = " ".join(_scene_text(x) for x in scenes)
     for s in scenes:
         need = timeline["frames"][s["index"]] / FPS
         clip = None
-        order = {"video": ["video", "image"], "image": ["image", "video"], "diagram": []}[s["media"]]
-        for kind in order:
-            clip = fetch_scene_asset(s, kind, need, used, workdir)
+        order = {"video": ["video", "image"], "image": ["image", "video"],
+                 "diagram": ["video", "image"] if REAL_MEDIA_FOR_DIAGRAM_SCENES else []}[s["media"]]
+        for tier in (FALLBACK_TIERS if order else ()):
+            for kind in order:
+                clip = fetch_scene_asset(s, kind, need, used, workdir, tier, reel_text)
+                if clip:
+                    break
             if clip:
                 break
         if not clip:
-            if s["media"] != "diagram":
-                log(f"   scene {s['index'] + 1}: no relevant real media -> generated diagram (no filler footage)")
+            if order:
+                log(f"   scene {s['index'] + 1}: nothing usable found in any search tier -> generated diagram")
             clip = {"kind": "diagram", "id": f"diagram_{s['index']}", "source": "generated", "score": None,
                     "title": " / ".join(s["diagram"]["labels"])}
         else:
             log(f"   scene {s['index'] + 1}: {clip['kind'].upper()} {clip['id']} score={clip['score']} "
-                f"({clip['w']}x{clip['h']})")
+                f"({clip['w']}x{clip['h']})" + ("" if clip.get("tier", "strict") == "strict"
+                                                 else f" [fallback: {clip['tier']}]"))
         s["render_kind"] = clip["kind"]
         chosen.append(clip)
     n_diag = sum(1 for c in chosen if c["kind"] == "diagram")
@@ -3070,6 +3308,55 @@ def run_self_tests():
                            "en-US-" + "AndrewNeural", "FALLBACK_" + "VIDEO_Q", "random" + ".", "import " + "random",
                            "re-cutting an " + "earlier clip"):
                 self.assertNotIn(needle, src, needle)
+
+        def test_11_fallback_media_tiers(self):
+            scene = {"index": 0, "subject": "dying progenitor star", "visual_keywords": ["progenitor star", "explosion"],
+                     "search_queries": ["dying progenitor star explosion"], "media": "video",
+                     "visual_concept": "a massive star collapsing and exploding", "caption_en": "A dying star"}
+            terms = scene_terms(scene)
+            generic_tags = {"source": "pixabay", "title": "", "description": "", "slug": "",
+                            "tags": "supernova, star, galaxy, explosion"}
+            # the strict matcher (unchanged) cannot match a niche subject against generic stock tags ...
+            self.assertLess(score_candidate(generic_tags, terms)[0], MIN_RELEVANCE)
+            # ... the fallback plan turns it into simple stock terms and accepts the clip
+            queries, rx = stock_plan(_scene_text(scene))
+            self.assertIn("supernova", queries)
+            self.assertGreaterEqual(score_topical(generic_tags, terms, rx)[0], 1.5)
+            for tags, slug in (("office, business, meeting", "office business"), ("city, street, traffic", "city street"),
+                               ("rocket, launch, liftoff, supernova", ""), ("galaxy, man, silhouette", "")):
+                bad = {"source": "pixabay", "title": "", "description": "", "tags": tags, "slug": slug}
+                self.assertLess(score_topical(bad, terms, rx)[0], 1.0, tags)
+            # a Moon scene must not accept Mars footage
+            moon = {"index": 1, "subject": "moon", "visual_keywords": ["moon", "craters"], "search_queries": ["moon craters"],
+                    "media": "video", "visual_concept": "the cratered moon", "caption_en": "The Moon"}
+            mq, mrx = stock_plan(_scene_text(moon))
+            mterms = scene_terms(moon)
+            self.assertGreaterEqual(score_topical({"source": "pixabay", "title": "", "description": "", "slug": "",
+                                                   "tags": "moon, lunar, crater"}, mterms, mrx)[0], 1.5)
+            self.assertLess(score_topical({"source": "pixabay", "title": "", "description": "", "slug": "",
+                                           "tags": "mars, planet, red planet"}, mterms, mrx)[0], 1.0)
+            # end-to-end ranking with mocked sources: strict finds nothing, 'scene' tier finds the clip
+            saved_sources, saved_cache = dict(SOURCES), dict(_SEARCH_CACHE)
+            try:
+                _SEARCH_CACHE.clear()
+
+                def fake(q, kind, page=1):
+                    return [{"source": "pixabay", "id": f"pixabay_{q}_{kind}", "kind": kind, "title": "", "description": "",
+                             "tags": "supernova, star, galaxy, explosion", "slug": "", "raw": {}, "page": "",
+                             "duration": 8}]
+                SOURCES.clear()
+                SOURCES["pixabay"] = (fake, lambda c: [])
+                self.assertEqual(rank_scene_candidates(scene, "video", set()), [])
+                got = rank_fallback_candidates(scene, "video", set(), "scene", _scene_text(scene))
+                self.assertTrue(got)
+                used = {got[0]["id"]}
+                again = rank_fallback_candidates(scene, "video", used, "scene", _scene_text(scene))
+                self.assertNotIn(got[0]["id"], [c["id"] for c in again])  # never re-uses a clip
+            finally:
+                SOURCES.clear()
+                SOURCES.update(saved_sources)
+                _SEARCH_CACHE.clear()
+                _SEARCH_CACHE.update(saved_cache)
 
     os.chdir(here)
     os.chdir(tmp)
