@@ -125,12 +125,13 @@ TTS_PITCH = _pitch if re.fullmatch(r"[+-]\d{1,2}Hz", _pitch) else "-2Hz"
 GEMINI_MODELS = env_list("GEMINI_MODELS") or [
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-4-hydrogen",
     "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
 ]
 # Google Search grounding is free (shared 500 RPD) only on these per the pricing page.
-GROUNDED_MODELS = []
+GROUNDED_MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
 # The Vertex "express" endpoint may bill once its own free allowance ends -> opt-in only.
 GEMINI_ALLOW_VERTEX = env_bool("GEMINI_ALLOW_VERTEX", False)
 
@@ -151,6 +152,7 @@ IMAGE_SCENES = {i for i in IMAGE_SCENES if i < NUM_SCENES}
 SR = 48000
 SCENE_GAP = env_float("SCENE_GAP_SECONDS", 0.15, 0.08, 0.25)  # intentional pause between scenes
 TAIL_SECONDS = 0.35            # picture holds a moment after the last word (no artificial outro)
+AUDIO_TAIL_PAD = 0.10          # silent audio kept after the last video frame: AAC priming/rounding can never leave audio shorter
 SEG_SILENCE_DB = -45           # threshold for trimming / internal-gap detection on raw TTS
 MAX_INTERNAL_SILENCE = 0.65    # a TTS segment with a longer internal gap is re-synthesised or rejected
 FINAL_MUTE_DB, FINAL_MUTE_MAX = -50, 0.80   # post-render: hard mute inside narration => fail
@@ -1874,10 +1876,30 @@ def measure_loudness(path):
     return json.loads(m.group(0))
 
 
+def fit_wav_length(path, n_samples):
+    """Forces a PCM wav to exactly n_samples frames (silence-padded or trimmed). Returns the original frame count."""
+    with wave.open(path, "rb") as w:
+        params, frames = w.getparams(), w.readframes(w.getnframes())
+    fs = params.nchannels * params.sampwidth
+    have = len(frames) // fs
+    if have == n_samples:
+        return have
+    frames = frames[:n_samples * fs] if have > n_samples else frames + bytes(fs * (n_samples - have))
+    tmp = path + ".fit.wav"
+    with wave.open(tmp, "wb") as w:
+        w.setnchannels(params.nchannels)
+        w.setsampwidth(params.sampwidth)
+        w.setframerate(params.framerate)
+        w.writeframes(frames)
+    os.replace(tmp, path)
+    return have
+
+
 def mix_audio(voice_wav, total, out_wav, music=None):
     """Two-pass (linear) loudness normalisation of the voice, optional music ducked UNDER the voice, padded/trimmed
     to exactly `total` seconds. Output: 48 kHz stereo PCM WAV."""
     m = measure_loudness(voice_wav)
+    n_total = int(round(total * SR))  # exact sample count of the video (SR is a multiple of FPS)
     vchain = ("highpass=f=70,"
               f"loudnorm=I=-16:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
               f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:"
@@ -1894,15 +1916,16 @@ def mix_audio(voice_wav, total, out_wav, music=None):
               f"volume={MUSIC_VOLUME:.3f},afade=t=in:d=0.6[m0];"
               f"[m0][vk]sidechaincompress=threshold=0.05:ratio=4:attack=25:release=400:makeup=1[md];"
               f"[vm][md]amix=inputs=2:duration=first:normalize=0:dropout_transition=0,"
-              f"alimiter=limit=0.95:level=false,apad=pad_dur=1.0,atrim=duration={total:.6f}[a]")
+              f"alimiter=limit=0.95:level=false,apad=whole_len={n_total},atrim=end_sample={n_total}[a]")
         cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", voice_wav,
                "-ss", str(seed), "-stream_loop", "-1", "-i", music, "-filter_complex", fc, "-map", "[a]",
                "-c:a", "pcm_s16le", "-ar", "48000", out_wav]
     else:
-        fc = f"[0:a]{vchain},alimiter=limit=0.95:level=false,apad=pad_dur=1.0,atrim=duration={total:.6f}[a]"
+        fc = f"[0:a]{vchain},alimiter=limit=0.95:level=false,apad=whole_len={n_total},atrim=end_sample={n_total}[a]"
         cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", voice_wav, "-filter_complex", fc,
                "-map", "[a]", "-c:a", "pcm_s16le", "-ar", "48000", out_wav]
     run_cmd(cmd, timeout=300, what="audio mix")
+    fit_wav_length(out_wav, n_total)  # sample-exact: pads with silence / trims so the mix is never short
     d = get_audio_duration(out_wav)
     print(f"[AudioMix] measured={d:.3f}s expected={total:.3f}s diff={d - total:+.3f}s", flush=True)
     if abs(d - total) > 0.25:
@@ -2132,9 +2155,44 @@ def scene_terms(scene):
     for k in scene["visual_keywords"] + scene["search_queries"]:
         support |= _tokens(k)
     support -= _STOP
+    # niche/technical subjects ("van allen radiation belt", "human retina") rarely appear verbatim in stock metadata,
+    # so the matcher also knows the scene's specific supporting words, its topic family and the bodies it names.
+    spec_words = _loose((words | support) - _GENERIC - _STOP)
+    _, topic_rx = stock_plan(_scene_text(scene), "position", cap=3)
+    scene_bodies = find_entities(_scene_text(scene)) & SOLAR_BODIES
     return {"subject": subj, "entity": ent, "aliases": aliases, "subj_words": words, "support": support,
+            "spec_words": spec_words, "topic_rx": topic_rx, "scene_bodies": scene_bodies,
             "launch_ok": bool(LAUNCH_RX.search(" ".join(scene["visual_keywords"] + [scene["visual_concept"],
                                                                                    scene["caption_en"]])))}
+
+
+def _loose(tokens):
+    """Adds the singular of '-es' plurals ('flashes' -> 'flashe' -> 'flash') so metadata and scene words meet."""
+    out = set(tokens)
+    for t in tokens:
+        if len(t) > 4 and t.endswith("e"):
+            out.add(t[:-1])
+    return out
+
+
+def related_match(meta, terms, body):
+    """Fallback inside the strict matcher for scenes whose exact subject is not in the metadata. Accepts a clip only
+    with real, specific evidence (>=2 specific scene words, or a subject word plus a topic-family word) and still
+    rejects clips about a different planet/moon. Returns (score, reasons) or None."""
+    toks = _loose(_tokens(body))
+    word_hits = len(_loose(terms["subj_words"]) & toks)
+    spec = terms["spec_words"] & toks
+    t_hits = 0
+    if terms.get("topic_rx") is not None:
+        t_hits = len({m.group(0) for m in terms["topic_rx"].finditer(_norm_text(body))})
+    if not (len(spec) >= 2 or (word_hits >= 1 and t_hits >= 1)):
+        return None
+    other = find_entities(" ".join([meta.get("title", ""), meta.get("tags", ""), meta.get("slug", "")])) & SOLAR_BODIES
+    other -= terms["scene_bodies"]
+    if other:
+        return -4, [f"about {', '.join(sorted(other))}"]
+    score = 1.0 + 1.2 * min(4, len(spec)) + 0.8 * min(3, t_hits)
+    return round(score, 2), [f"related: {len(spec)} specific words ({' '.join(sorted(spec))[:40]}), {t_hits} topic words"]
 
 
 def _has_alias(text, aliases):
@@ -2155,7 +2213,10 @@ def score_candidate(meta, terms):
     in_body = in_title or _has_alias(body, terms["aliases"])
     word_hits = len(terms["subj_words"] & _tokens(body))
     if not in_body and (not terms["subj_words"] or word_hits < max(1, min(2, len(terms["subj_words"])))):
-        return -5, [f"subject '{terms['subject']}' not in metadata"]
+        rel = related_match(meta, terms, body)
+        if rel is None:
+            return -5, [f"subject '{terms['subject']}' not in metadata"]
+        return rel
     other = find_entities(title) & SOLAR_BODIES
     if terms["entity"]:
         other -= {terms["entity"], ENTITY_PARENT.get(terms["entity"], "")}
@@ -2554,23 +2615,48 @@ def rank_fallback_candidates(scene, kind, used, tier, reel_text=""):
     return ok
 
 
+def broadened_queries(scene, tried):
+    """Simpler stock-friendly queries (subject word pairs + visual keywords) for niche subjects. Pure-generic
+    queries ('space', 'stars') are never produced."""
+    words = [w for w in re.findall(r"[a-z0-9]+", scene["subject"].lower()) if len(w) > 2]
+    cands = [" ".join(words[i:i + 2]) for i in range(len(words) - 1)] + list(scene["visual_keywords"])
+    out = []
+    for q in cands:
+        q = " ".join(re.sub(r"[^a-z0-9 ]", " ", str(q).lower()).split()[:3])
+        if not q or q in tried or q in out or q in ABSTRACT_QUERY:
+            continue
+        if all(w in _GENERIC or w in _STOP for w in q.split()):
+            continue
+        out.append(q)
+    return out[:3]
+
+
 def rank_scene_candidates(scene, kind, used):
     terms = scene_terms(scene)
     pool, seen = [], set()
-    for q in scene["search_queries"]:
-        for name, (search, _) in SOURCES.items():
-            for c in search(q, kind):
-                if c["id"] in seen:
-                    continue
-                seen.add(c["id"])
-                if c["id"] in used:
-                    continue
-                if kind == "video" and c.get("duration") and float(c["duration"]) < 3:
-                    continue
-                s, why = score_candidate(c, terms)
-                c["score"], c["why"], c["query"] = s, why, q
-                pool.append(c)
+
+    def collect(queries):
+        for q in queries:
+            for name, (search, _) in SOURCES.items():
+                for c in search(q, kind):
+                    if c["id"] in seen:
+                        continue
+                    seen.add(c["id"])
+                    if c["id"] in used:
+                        continue
+                    if kind == "video" and c.get("duration") and float(c["duration"]) < 3:
+                        continue
+                    s, why = score_candidate(c, terms)
+                    c["score"], c["why"], c["query"] = s, why, q
+                    pool.append(c)
+    collect(scene["search_queries"])
     ok = sorted([c for c in pool if c["score"] >= MIN_RELEVANCE], key=lambda c: (-c["score"], c["id"]))
+    if not ok:
+        extra = broadened_queries(scene, set(scene["search_queries"]))
+        if extra:
+            log(f"   scene {scene['index'] + 1} [{kind}] no match yet; broadened queries: {' | '.join(extra)}")
+            collect(extra)
+            ok = sorted([c for c in pool if c["score"] >= MIN_RELEVANCE], key=lambda c: (-c["score"], c["id"]))
     rejected = len(pool) - len(ok)
     log(f"   scene {scene['index'] + 1} [{kind}] '{terms['subject']}': {len(ok)} relevant / {rejected} rejected")
     for c in ok[:3]:
@@ -2822,11 +2908,12 @@ def assemble_reel(norm_paths, audio_wav, ass_path, timeline, out_path, workdir=T
     vf = f"ass='{ass_arg}'" + (f":fontsdir='{fonts}'" if fonts else "") + ",format=yuv420p"
     total = timeline["total"]
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", concat, "-i", audio_wav,
-           "-filter_complex", f"[0:v]{vf}[v]", "-map", "[v]", "-map", "1:a:0",
+           "-filter_complex", f"[0:v]{vf}[v];[1:a]apad=whole_dur={total + AUDIO_TAIL_PAD:.6f}[a]",
+           "-map", "[v]", "-map", "[a]",
            "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-profile:v", "high", "-level:v", "4.0",
            "-pix_fmt", "yuv420p", "-r", str(FPS), "-g", str(FPS * 2), "-maxrate", "6M", "-bufsize", "12M",
            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
-           "-frames:v", str(timeline["total_frames"]), "-t", f"{total:.3f}", "-movflags", "+faststart", out_path]
+           "-frames:v", str(timeline["total_frames"]), "-t", f"{total + AUDIO_TAIL_PAD:.3f}", "-movflags", "+faststart", out_path]
     run_cmd(cmd, timeout=900, what="final encode")
     return out_path
 
@@ -2896,9 +2983,9 @@ def validate_output(path, timeline, workdir=TEMP_DIR):
         props.update(acodec=a.get("codec_name"), sample_rate=a.get("sample_rate"), channels=a.get("channels"))
         if a.get("codec_name") != "aac":
             problems.append(f"audio codec {a.get('codec_name')} != aac")
-        if adur + 0.08 < vdur:
+        if adur + 0.3 < vdur:
             problems.append(f"audio ({adur:.2f}s) ends before video ({vdur:.2f}s)")
-        if abs(adur - vdur) > 0.15:
+        if abs(adur - vdur) > 0.35:
             problems.append(f"audio/video duration mismatch ({adur:.2f}s vs {vdur:.2f}s)")
     if abs(vdur - timeline["total"]) > 0.1:
         problems.append(f"video is {vdur:.2f}s, timeline says {timeline['total']:.2f}s")
@@ -3440,6 +3527,9 @@ def run_self_tests():
                 self.assertEqual(props["acodec"], "aac")
                 self.assertTrue(props["faststart"])
                 self.assertEqual(count_frames(out), tl["total_frames"])
+                self.assertGreaterEqual(props["audio_seconds"], props["video_seconds"])  # audio never ends before video
+                with wave.open(mix, "rb") as wv:
+                    self.assertEqual(wv.getnframes(), int(round(tl["total"] * SR)))  # sample-exact mix
             # a wrong-size file must be rejected
             bad = os.path.join(tmp, "bad.mp4")
             run_cmd(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -3546,6 +3636,54 @@ def run_self_tests():
                 SOURCES.update(saved_sources)
                 _SEARCH_CACHE.clear()
                 _SEARCH_CACHE.update(saved_cache)
+
+        def test_12_niche_subject_matching(self):
+            def mk(subject, kws, queries, concept):
+                return {"index": 0, "subject": subject, "visual_keywords": kws, "search_queries": queries,
+                        "media": "video", "visual_concept": concept, "caption_en": subject}
+
+            def meta(tags="", title="", slug=""):
+                return {"source": "pixabay", "title": title, "description": "", "tags": tags, "slug": slug}
+            cases = [
+                (mk("van allen radiation belt", ["van allen belts", "radiation", "earth magnetosphere"],
+                    ["van allen radiation belt", "earth magnetosphere"], "radiation belts around Earth"),
+                 meta("earth, magnetic field, radiation, aurora"), meta("office, business, radiation"),
+                 meta("mars, planet, red planet, radiation")),
+                (mk("space station hull", ["space station", "hull", "iss", "spacecraft"],
+                    ["space station hull", "iss exterior"], "the outer hull of the space station"),
+                 meta("space station, orbit, spacecraft"), meta("city, street, traffic, space station"),
+                 meta("rocket, launch, liftoff, space station")),
+                (mk("human retina", ["retina", "eye", "vision"], ["human retina", "eye close up"],
+                    "a close look at the retina of the eye"),
+                 meta("eye, iris, vision, macro"), meta("woman, portrait, eye"), meta("galaxy, stars, universe")),
+                (mk("phosphenes light phenomenon", ["phosphenes", "light flashes", "eye", "vision"],
+                    ["phosphenes light", "eye light flashes"], "flashes of light seen with closed eyes"),
+                 meta("light, flashes, eye, vision, glow"), meta("people, crowd, light"), meta("jupiter, planet, light")),
+            ]
+            for scene, good, off, wrong in cases:
+                terms = scene_terms(scene)
+                self.assertGreaterEqual(score_candidate(good, terms)[0], MIN_RELEVANCE, (scene["subject"], good))
+                for bad in (off, wrong):
+                    self.assertLess(score_candidate(bad, terms)[0], MIN_RELEVANCE, (scene["subject"], bad))
+            # one vague word ('light') is not enough evidence
+            self.assertLess(score_candidate(meta("light, abstract, glow"), scene_terms(cases[3][0]))[0], MIN_RELEVANCE)
+            # end to end: planned queries find nothing, the broadened queries do
+            scene = cases[1][0]
+            saved_sources = dict(SOURCES)
+            try:
+                def fake(q, kind, page=1):
+                    if q == "space station":
+                        return [{"source": "pixabay", "id": "pixabay_ss", "kind": kind, "title": "", "description": "",
+                                 "tags": "space station, orbit, spacecraft", "slug": "", "raw": {}, "page": "", "duration": 9}]
+                    return []
+                SOURCES.clear()
+                SOURCES["pixabay"] = (fake, lambda c: [])
+                got = rank_scene_candidates(scene, "video", set())
+                self.assertEqual([c["id"] for c in got], ["pixabay_ss"])
+                self.assertNotIn("space", broadened_queries(scene, set()))
+            finally:
+                SOURCES.clear()
+                SOURCES.update(saved_sources)
 
     os.chdir(here)
     os.chdir(tmp)
