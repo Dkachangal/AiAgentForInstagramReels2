@@ -4,13 +4,15 @@
     "Why It Took 8 Years to Stop at Mercury (BepiColombo Just Made It)",
     "The Zombie Star That Exploded in 1181 and Refused to Die",
     "Second-by-Second: Free-Falling Into Jupiter's Liquid Metallic Core",
-    "The Supernova That Smoldered: A Dying Star That Refused to Explode Fast"
+    "The Supernova That Smoldered: A Dying Star That Refused to Explode Fast",
+    "How NASA Will Zap Lunar Dirt to Make Breathable Air on the Moon"
   ],
   "core_subjects": [
     "bepicolombo-mercury-orbit-braking-paradox",
     "sn-1181-zombie-star-pa30",
     "falling-into-jupiter-atmosphere-core",
-    "dim-long-lasting-supernova"
+    "dim-long-lasting-supernova",
+    "lunar-regolith-oxygen-extraction"
   ],
   "media_ids": [
     "nasa_JPL-20191101-WHATSUf-0001-1080",
@@ -40,13 +42,22 @@
     "pixabay_12",
     "pixabay_92334",
     "pixabay_img_7651376",
-    "pixabay_img_581299"
+    "pixabay_img_581299",
+    "nasa_ARC-20191025-AAV3233-VIPERShareable-NASAWeb",
+    "pixabay_2144",
+    "nasa_art002e019914",
+    "pixabay_92481",
+    "nasa_GSFC_20140717_LROC_m11612_Lunar_Pit",
+    "nasa_jsc2023m000124_Extracting Oxygen from Lunar Regolith",
+    "pixabay_img_11014",
+    "pixabay_6435"
   ],
   "archetypes": [
     "Time Dilation & Relativity Mind-Benders (how gravity, black holes or near-light-speed travel break time)",
     "Scale Shockers (one precise number or comparison that makes the viewer feel tiny)",
     "Second-by-Second Survival (what physically happens to a human body at a neutron star, rogue planet or gas-giant core)",
-    "Unsolved Anomalies (real signals, missing stars, giant voids, structures that defy current astrophysics)"
+    "Unsolved Anomalies (real signals, missing stars, giant voids, structures that defy current astrophysics)",
+    "Mission Moments (Voyager, JWST, Parker, Cassini, Perseverance, Chandrayaan: a real thing they saw that changed textbooks)"
   ],
   "posts": [
     {
@@ -84,6 +95,15 @@
       "anchor": "A Dim, Long-Lasting Supernova That Defies Expectations",
       "score": 7.99,
       "ig_media_id": "18002751315020764"
+    },
+    {
+      "time": "2026-12-05T07:38:02+00:00",
+      "topic": "How NASA Will Zap Lunar Dirt to Make Breathable Air on the Moon",
+      "slug": "lunar-regolith-oxygen-extraction",
+      "hook": "AIR FROM MOON DIRT",
+      "anchor": "Zapping Moon Dirt With Electricity Could Keep Future Astronauts Breathing",
+      "score": 8.77,
+      "ig_media_id": "18131208856993627"
     }
   ],
   "entries": [
@@ -180,6 +200,40 @@
       "publish_status": "published",
       "ig_media_id": "18002751315020764",
       "permalink": "https://www.instagram.com/reel/Dgi1zq7te2A/"
+    },
+    {
+      "id": "2026-12-05T07:38:02+00:00-lunar-regolith-oxygen-extraction",
+      "title": "How NASA Will Zap Lunar Dirt to Make Breathable Air on the Moon",
+      "slug": "lunar-regolith-oxygen-extraction",
+      "canonical_subject": "lunar regolith oxygen extraction",
+      "phenomenon": "extracting elemental oxygen from molten silicate minerals using high temperature electrolysis",
+      "key_entities": [
+        "NASA",
+        "Lunar regolith",
+        "Molten regolith electrolysis"
+      ],
+      "angle": "The mind-blowing realization that almost half of moon dust is solid oxygen waiting to be melted and breathed.",
+      "date": "2026-12-05T07:38:02+00:00",
+      "hook": "AIR FROM MOON DIRT",
+      "archetype": "Mission Moments (Voyager, JWST, Parker, Cassini, Perseverance, Chandrayaan: a real thing they saw that changed textbooks)",
+      "anchor": "Zapping Moon Dirt With Electricity Could Keep Future Astronauts Breathing",
+      "score": 8.77,
+      "asset_ids": [
+        "nasa_ARC-20191025-AAV3233-VIPERShareable-NASAWeb",
+        "pixabay_2144",
+        "nasa_art002e019914",
+        "pixabay_92481",
+        "nasa_GSFC_20140717_LROC_m11612_Lunar_Pit",
+        "nasa_jsc2023m000124_Extracting Oxygen from Lunar Regolith",
+        "pixabay_img_11014",
+        "pixabay_6435"
+      ],
+      "sources": [
+        "https://www.universetoday.com/articles/zapping-moon-dirt-with-electricity-could-keep-future-astronauts-breathing"
+      ],
+      "publish_status": "published",
+      "ig_media_id": "18131208856993627",
+      "permalink": "https://www.instagram.com/reel/DgjwlwevN17/"
     }
   ]
 }
